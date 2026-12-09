@@ -21,7 +21,7 @@
 #include "../host/transport_ibverbs.h"
 
 // 混合模式（RoCE Cross-Mode）公共类型定义
-#include "../../../../base_comm/resources/endpoint_pairs/channels/host/exchange_data_format.h"
+#include "../../../../base_comm/resources/endpoint_pairs/channels/host/hybrid_roce_exchange.h"
 
 using namespace std;
 constexpr u32 RDMA_QP_EXPECT_STATUS_PAUSE = 5;
@@ -296,6 +296,10 @@ HcclResult TransportIbverbs::IsUseQpCreateWithAttrs(bool& isUseQpCreateWithAttrs
 
 HcclResult TransportIbverbs::FillExchangeDataTotalSize()
 {
+    if (isHybridMode_) {
+        exchangeDataTotalSize_ = hcomm::HYBRID_EXCHANGE_BODY_SIZE;
+        return HCCL_SUCCESS;
+    }
     exchangeDataTotalSize_ = 0;
     exchangeDataTotalSize_ += sizeof(u32); // 首个内容放qp数量
     if (UseMultiQp()) {
@@ -337,6 +341,12 @@ HcclResult TransportIbverbs::FillExchangeDataTotalSize()
 
 HcclResult TransportIbverbs::ConstructExchangeForSend()
 {
+    if (isHybridMode_) {
+        CHK_PRT_RET(!machinePara_.useRegisteredMemsForHybrid || machinePara_.hybridRegisteredMems.size() != 2U,
+            HCCL_ERROR("[TransportIbverbs] Hybrid requires payload and completion MRs"), HCCL_E_PARA);
+        return hcomm::BuildHybridExchange(1U, memMsg_[DATA_NOTIFY_MEM], memMsg_[NOTIFY_SRC_MEM], 0U,
+            machinePara_.hybridRegisteredMems[0], machinePara_.hybridRegisteredMems[1], exchangeDataForSend_);
+    }
     exchangeDataForSend_.resize(exchangeDataTotalSize_);
     u8* exchangeDataPtr = exchangeDataForSend_.data();
     u64 exchangeDataBlankSize = exchangeDataTotalSize_;
@@ -456,6 +466,19 @@ HcclResult TransportIbverbs::ConstructExchangeForSend()
 
 HcclResult TransportIbverbs::ParseReceivedExchangeData()
 {
+    if (isHybridMode_) {
+        MemMsg payload{};
+        MemMsg completion{};
+        uint8_t atomicWrite = 0U;
+        CHK_RET(hcomm::ParseHybridExchange(exchangeDataForRecv_.data(), exchangeDataForRecv_.size(),
+            remoteMemMsg_[DATA_NOTIFY_MEM], remoteMemMsg_[NOTIFY_SRC_MEM], atomicWrite, payload, completion));
+        CHK_PRT_RET(atomicWrite != 0U, HCCL_ERROR("[TransportIbverbs] Hybrid atomic write is unsupported"),
+            HCCL_E_NOT_SUPPORT);
+        remoteDataNotifyMsg_ = remoteMemMsg_[DATA_NOTIFY_MEM];
+        remoteUserDeviceMemMsg_ = {payload, completion};
+        remoteUserHostMemMsg_.clear();
+        return HCCL_SUCCESS;
+    }
     u8* exchangeDataPtr = exchangeDataForRecv_.data();
     u64 exchangeDataBlankSize = exchangeDataTotalSize_;
 
@@ -591,6 +614,9 @@ void TransportIbverbs::ModifyAtomicWriteAfterReduce(u32& preWrOpcode, u64 wqeTyp
 
 u32 TransportIbverbs::GetQpsPerConnection()
 {
+    if (machinePara_.useRegisteredMemsForHybrid) {
+        return 1U;
+    }
     u32 externalQps = std::max(static_cast<u32>(machinePara_.srcPorts.size()), 1U);
     s32 qpMode = GetQpMode();
     if (GetWorkflowMode() != HcclWorkflowMode::HCCL_WORKFLOW_MODE_OP_BASE
@@ -737,11 +763,18 @@ HcclResult TransportIbverbs::CreateOneQp(
 HcclResult TransportIbverbs::CreateSingleQp(s32 qpMode) // 根据socket个数创建QP（下沉模板不够用多QP）
 {
     u32 socketNum = 1;
-    // A3 aicpu图模式只使用1个qp，qp深度为socketNum*128，最大不超过32K
-    bool isAicpuLib = machinePara_.isAicpuModeEn && (machinePara_.deviceType == DevType::DEV_TYPE_910_93)
-                      && (workFlowMode_ == HcclWorkflowMode::HCCL_WORKFLOW_MODE_OPS_KERNEL_INFO_LIB);
-    if (!UseMultiQp() && !isAicpuLib) {
-        socketNum = machinePara_.sockets.size();
+    if (machinePara_.useRegisteredMemsForHybrid) {
+        CHK_PRT_RET(machinePara_.sockets.size() != 1U,
+            HCCL_ERROR("[TransportIbverbs] Hybrid requires exactly one data socket, actual[%zu]",
+                machinePara_.sockets.size()),
+            HCCL_E_NOT_SUPPORT);
+    } else {
+        // A3 aicpu图模式只使用1个qp，qp深度为socketNum*128，最大不超过32K
+        bool isAicpuLib = machinePara_.isAicpuModeEn && (machinePara_.deviceType == DevType::DEV_TYPE_910_93)
+                          && (workFlowMode_ == HcclWorkflowMode::HCCL_WORKFLOW_MODE_OPS_KERNEL_INFO_LIB);
+        if (!UseMultiQp() && !isAicpuLib) {
+            socketNum = machinePara_.sockets.size();
+        }
     }
     // 原来是 machinePara_.socketFdHandles 换成 machinePara_.sockets
     for (u32 i = 0; i < socketNum; i++) {
@@ -823,6 +856,9 @@ HcclResult TransportIbverbs::CreateQp()
     s32 qpMode = GetQpMode();
     HCCL_DEBUG("[TransportIbverbs][CreateQp] QpMode[%u]", qpMode);
     CHK_RET(CreateSingleQp(qpMode));
+    CHK_PRT_RET(machinePara_.useRegisteredMemsForHybrid && combineQpHandles_.size() != 1U,
+        HCCL_ERROR("[TransportIbverbs] Hybrid requires exactly one QP, actual[%zu]", combineQpHandles_.size()),
+        HCCL_E_NOT_SUPPORT);
     if (UseMultiQp()) {
         HCCL_DEBUG("[TransportIbverbs]Create MultiQP begin");
         CHK_RET(CreateMultiQp(qpMode, qpsPerConnection_));
@@ -848,26 +884,39 @@ HcclResult TransportIbverbs::InitQpConnect()
     CHK_RET(ConstructExchangeForSend());
     HCCL_DEBUG("[TransportIbverbs] resource create done exchangeDataTotalSize_[%llu]", exchangeDataTotalSize_);
 
-    HcclResult ret = defaultSocket_->Send(exchangeDataForSend_.data(), exchangeDataTotalSize_);
-    CHK_PRT_RET(
-        ret != HCCL_SUCCESS,
-        HCCL_ERROR(
-            "[TransportIbverbs][InitQpConnect] failed to send exchangeData exchangeDataTotalSize[%llu], "
-            "custom exchange data size [%llu].",
-            exchangeDataTotalSize_, machinePara_.exchangeInfo.size()),
-        ret);
-    HCCL_DEBUG("[TransportIbverbs]Socket Send finished, exchangeDataTotalSize[%llu]", exchangeDataTotalSize_);
+    if (isHybridMode_) {
+        hcomm::HybridExchangeHeader header{hcomm::HYBRID_EXCHANGE_MAGIC, hcomm::HYBRID_EXCHANGE_VERSION,
+            sizeof(hcomm::HybridExchangeHeader), static_cast<uint32_t>(exchangeDataForSend_.size()), 0U};
+        CHK_RET(defaultSocket_->Send(&header, sizeof(header)));
+        hcomm::HybridExchangeHeader remoteHeader{};
+        CHK_RET(defaultSocket_->Recv(&remoteHeader, sizeof(remoteHeader)));
+        CHK_PRT_RET(!hcomm::ParseHybridExchangeHeader(
+                        reinterpret_cast<uint8_t*>(&remoteHeader), sizeof(remoteHeader)),
+            HCCL_ERROR("[TransportIbverbs] invalid Hybrid exchange header"), HCCL_E_PARA);
+        CHK_RET(defaultSocket_->Send(exchangeDataForSend_.data(), exchangeDataForSend_.size()));
+        exchangeDataForRecv_.resize(remoteHeader.bodySize);
+        CHK_RET(defaultSocket_->Recv(exchangeDataForRecv_.data(), exchangeDataForRecv_.size()));
+    } else {
+        HcclResult ret = defaultSocket_->Send(exchangeDataForSend_.data(), exchangeDataTotalSize_);
+        CHK_PRT_RET(
+            ret != HCCL_SUCCESS,
+            HCCL_ERROR(
+                "[TransportIbverbs][InitQpConnect] failed to send exchangeData exchangeDataTotalSize[%llu], "
+                "custom exchange data size [%llu].",
+                exchangeDataTotalSize_, machinePara_.exchangeInfo.size()),
+            ret);
+        HCCL_DEBUG("[TransportIbverbs]Socket Send finished, exchangeDataTotalSize[%llu]", exchangeDataTotalSize_);
 
-    exchangeDataForRecv_.resize(exchangeDataTotalSize_);
-    ret = defaultSocket_->Recv(exchangeDataForRecv_.data(), exchangeDataTotalSize_);
-    CHK_PRT_RET(
-        ret != HCCL_SUCCESS,
-        HCCL_ERROR(
-            "[TransportIbverbs][InitQpConnect] failed to recv exchangeData exchangeDataTotalSize[%llu], "
-            "custom exchange data size [%llu].",
-            exchangeDataTotalSize_, machinePara_.exchangeInfo.size()),
-        ret);
-
+        exchangeDataForRecv_.resize(exchangeDataTotalSize_);
+        ret = defaultSocket_->Recv(exchangeDataForRecv_.data(), exchangeDataTotalSize_);
+        CHK_PRT_RET(
+            ret != HCCL_SUCCESS,
+            HCCL_ERROR(
+                "[TransportIbverbs][InitQpConnect] failed to recv exchangeData exchangeDataTotalSize[%llu], "
+                "custom exchange data size [%llu].",
+                exchangeDataTotalSize_, machinePara_.exchangeInfo.size()),
+            ret);
+    }
     HCCL_DEBUG("[TransportIbverbs][Init] Socket Data Recved");
 
     CHK_RET(ParseReceivedExchangeData());
@@ -2952,63 +3001,23 @@ HcclResult TransportIbverbs::GetTransportId(u32& id)
 
 HcclResult TransportIbverbs::ExchangeCapabilityHybrid()
 {
-    HCCL_INFO("[Hybrid][TransportIbverbs] Starting capability exchange");
-
-    // 1. 构造本地能力信息（使用公共头文件中的默认值）
-    using namespace hcomm;
-    RoCECapability localCap;
-    localCap.InitDefaults();
-    localCap.nicDeploy = NICDeployment::NIC_DEPLOYMENT_DEVICE;
-    localCap.commStack = CommStackType::COMM_STACK_TRANSPORT_IBVERBS;
-
-    // 2. 发送本地能力（合并为单次发送：totalLength已包含结构体大小）
-    CHK_RET(defaultSocket_->Send(&localCap, sizeof(localCap)));
-    HCCL_INFO("[Hybrid][TransportIbverbs] Sent capability, version=%u", localCap.version);
-
-    // 3. 接收对端能力（单次接收）
-    RoCECapability recvCap;
-    CHK_RET(defaultSocket_->Recv(&recvCap, sizeof(recvCap)));
-
-    // 4. 先检查魔数，如果不对可能是旧版本，需要回退
-    if (!RoCECapability::CheckMagic(reinterpret_cast<uint8_t*>(&recvCap), sizeof(recvCap))) {
-        HCCL_WARNING("[Hybrid][TransportIbverbs] Magic mismatch, peer may be old version. "
-                     "Falling back to native mode.");
-        // 回退到原生模式
+    if (!machinePara_.useRegisteredMemsForHybrid) {
         isHybridMode_ = false;
         return HCCL_SUCCESS;
     }
-
-    // 5. 魔数正确，解析对端能力
-    RoCECapability remoteCap;
-    if (!remoteCap.Deserialize(reinterpret_cast<uint8_t*>(&recvCap), sizeof(recvCap))) {
-        HCCL_ERROR("[Hybrid][TransportIbverbs] Failed to deserialize capability");
-        return HCCL_E_PARA;
-    }
-
-    // 6. 校验字段有效性
-    if (!remoteCap.Validate()) {
-        HCCL_ERROR("[Hybrid][TransportIbverbs] Capability validation failed");
-        return HCCL_E_INTERNAL;
-    }
-
-    // 7. 版本兼容性处理（高版本兼容低版本）
-    if (remoteCap.version > ROCE_CAPABILITY_VERSION) {
-        // 对端版本更高，使用本地版本的功能集（最小公分母）
-        HCCL_INFO(
-            "[Hybrid][TransportIbverbs] Remote version %u > local %u, using local version features", remoteCap.version,
-            ROCE_CAPABILITY_VERSION);
-    } else if (remoteCap.version < ROCE_CAPABILITY_VERSION) {
-        // 对端版本更低，使用对端版本的功能集（向下兼容）
-        HCCL_INFO(
-            "[Hybrid][TransportIbverbs] Remote version %u < local %u, using remote version features", remoteCap.version,
-            ROCE_CAPABILITY_VERSION);
-    }
-
-    isHybridMode_ = (remoteCap.commStack == CommStackType::COMM_STACK_HOST_CPU_ROCE) ? true : false;
-    HCCL_INFO(
-        "[Hybrid][TransportIbverbs]Exchange mode success, Remote is %s",
-        isHybridMode_ ? "HostCpuRoceChannel" : "TransportIbverbs");
-
+    using namespace hcomm;
+    RoCECapability localCap{};
+    localCap.InitDefaults();
+    localCap.nicDeploy = NICDeployment::NIC_DEPLOYMENT_DEVICE;
+    localCap.commStack = CommStackType::COMM_STACK_TRANSPORT_IBVERBS;
+    CHK_RET(defaultSocket_->Send(&localCap, sizeof(localCap)));
+    RoCECapability remoteCap{};
+    CHK_RET(defaultSocket_->Recv(&remoteCap, sizeof(remoteCap)));
+    CHK_PRT_RET(!remoteCap.Validate() || !remoteCap.SupportsHybrid()
+            || remoteCap.commStack != CommStackType::COMM_STACK_HOST_CPU_ROCE
+            || remoteCap.nicDeploy != NICDeployment::NIC_DEPLOYMENT_HOST,
+        HCCL_ERROR("[TransportIbverbs] peer lacks Host/Device Hybrid v2 support"), HCCL_E_NOT_SUPPORT);
+    isHybridMode_ = true;
     return HCCL_SUCCESS;
 }
 

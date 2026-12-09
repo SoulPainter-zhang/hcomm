@@ -11,6 +11,8 @@
 #include "gtest/gtest.h"
 #include "mockcpp/mokc.h"
 #include <mockcpp/mockcpp.hpp>
+#include <atomic>
+#include <utility>
 #include <vector>
 #include <iostream>
 #include <cstdio>
@@ -19,6 +21,7 @@
 #include "cpu_roce_endpoint.h"
 #include "buffer/local_rdma_rma_buffer_v2.h"
 #include "host/host_cpu_roce_channel.h"
+#include "host/hybrid_roce_exchange.h"
 #include "sockets/socket_mgr.h"
 #include "host/host_rdma_connection.h"
 #include "topo_common_types.h"
@@ -96,7 +99,7 @@ static bool RecvForHybridModeStub(Hccl::Socket* socket, void* buf, uint32_t size
     uint8_t* data = reinterpret_cast<uint8_t*>(buf);
     uint32_t magic = 0x48434C52; // "HCLR"
     memcpy_s(data, sizeof(uint32_t), &magic, sizeof(uint32_t));
-    uint16_t version = 1; // ROCE_CAPABILITY_VERSION
+    uint16_t version = ROCE_CAPABILITY_VERSION;
     memcpy_s(data + 4, sizeof(uint16_t), &version, sizeof(uint16_t));
     uint16_t totalLength = sizeof(RoCECapability);
     memcpy_s(data + 6, sizeof(uint16_t), &totalLength, sizeof(uint16_t));
@@ -104,12 +107,13 @@ static bool RecvForHybridModeStub(Hccl::Socket* socket, void* buf, uint32_t size
     memcpy_s(data + 8, sizeof(uint8_t), &nodeType, sizeof(uint8_t));
     uint8_t commStack = 1; // COMM_STACK_TRANSPORT_IBVERBS - 触发 hybrid mode
     memcpy_s(data + 9, sizeof(uint8_t), &commStack, sizeof(uint8_t));
-    uint8_t syncMode = 0;
+    uint8_t syncMode = static_cast<uint8_t>(SyncMode::SYNC_MODE_WRITE_NOTIFY);
     memcpy_s(data + 10, sizeof(uint8_t), &syncMode, sizeof(uint8_t));
     uint8_t padding = 0;
     memcpy_s(data + 11, sizeof(uint8_t), &padding, sizeof(uint8_t));
     NICDeployment nicDeploy = NICDeployment::NIC_DEPLOYMENT_HOST;
     memcpy_s(data + 12, sizeof(NICDeployment), &nicDeploy, sizeof(nicDeploy));
+    data[16] = ROCE_CAPABILITY_HOST_DEVICE_HYBRID;
     return true;
 }
 
@@ -1125,40 +1129,16 @@ TEST_F(HostCpuRoceChannelTest, Ut_WriteWithNotify_When_LenExceedsMaxMsgSize_Expe
 
 // ExchangeCapability: 魔数不匹配时，回退到原生模式
 // 直接Mock ExchangeCapability返回HCCL_E_INTERNAL来模拟验证失败
-TEST_F(HostCpuRoceChannelTest, Ut_ExchangeCapability_MagicMismatch_Fallback_To_NativeMode)
+TEST_F(HostCpuRoceChannelTest, Ut_ExchangeCapability_MagicMismatch_RejectPeer)
 {
-    DevType devType = DevType::DEV_TYPE_950;
-    MOCKER(hrtGetDeviceType).stubs().with(outBound(devType)).will(returnValue(HCCL_SUCCESS));
-    MOCKER_CPP(&Hccl::Socket::GetStatus).stubs().will(returnValue((Hccl::SocketStatus)Hccl::SocketStatus::OK));
-    MOCKER_CPP(&HostRdmaConnection::CreateQp).stubs().will(returnValue(HCCL_SUCCESS));
-    MOCKER_CPP(&HostRdmaConnection::ModifyQp).stubs().will(returnValue(HCCL_SUCCESS));
-    MOCKER_CPP(&HostCpuRoceChannel::IbvPostRecv).stubs().will(returnValue(HCCL_SUCCESS));
-    MOCKER_CPP(&HostCpuRoceChannel::NotifyVecPack).stubs().with(mockcpp::any()).will(returnValue(HCCL_SUCCESS));
-    MOCKER_CPP(&HostCpuRoceChannel::ConnVecPack).stubs().with(mockcpp::any()).will(returnValue(HCCL_SUCCESS));
-    MOCKER_CPP(&HostCpuRoceChannel::BufferVecPack).stubs().with(mockcpp::any()).will(returnValue(HCCL_SUCCESS));
-    MOCKER_CPP(&HostCpuRoceChannel::NotifyVecUnpack).stubs().with(mockcpp::any()).will(returnValue(HCCL_SUCCESS));
-    MOCKER_CPP(&HostCpuRoceChannel::ConnVecUnpackProc).stubs().with(mockcpp::any()).will(returnValue(HCCL_SUCCESS));
-    MOCKER_CPP(&HostCpuRoceChannel::RmtBufferVecUnpackProc)
-        .stubs()
-        .with(mockcpp::any())
-        .will(returnValue(HCCL_SUCCESS));
-    MOCKER_CPP(&HostCpuRoceChannel::ExchangeData).stubs().will(returnValue(HCCL_SUCCESS));
-    // 直接Mock ExchangeCapability返回HCCL_E_INTERNAL模拟魔数不匹配
-    MOCKER_CPP(&HostCpuRoceChannel::ExchangeCapability).stubs().will(returnValue(HCCL_E_INTERNAL));
-
-    void* memHandle = static_cast<void*>(localRdmaRmaBuffer.get());
-    channelDesc.memHandles = &memHandle;
-    channelDesc.memHandleNum = 1;
-    channelDesc.notifyNum = 4;
-    auto impl_ = std::make_unique<hcomm::HostCpuRoceChannel>(endpointHandle, channelDesc);
-    EXPECT_EQ(impl_->Init(), HCCL_SUCCESS);
-
-    // ExchangeCapability返回失败后，isHybridMode_应为false
-    EXPECT_EQ(impl_->isHybridMode_, false);
+    SetupSuccessfulConnectionMocks();
+    auto impl_ = CreateInitAndConnect();
+    impl_->remoteEp_.loc.locType = ENDPOINT_LOC_TYPE_DEVICE;
+    MOCKER_CPP(&Hccl::Socket::Recv).stubs().will(invoke(RecvWithWrongMagicStub));
+    EXPECT_EQ(impl_->ExchangeCapability(), HCCL_E_PARA);
+    EXPECT_FALSE(impl_->isHybridMode_);
 }
 
-// ExchangeCapability: 能力校验失败时GetStatus返回FAILED
-// 直接Mock ExchangeCapability返回HCCL_E_INTERNAL来模拟校验失败
 TEST_F(HostCpuRoceChannelTest, Ut_ExchangeCapability_ValidationFailed_Expect_INTERNAL_ERROR)
 {
     DevType devType = DevType::DEV_TYPE_950;
@@ -1269,7 +1249,7 @@ TEST_F(HostCpuRoceChannelTest, Ut_PostRdmaOp_PostSendFailed_Expect_NetworkError)
 
 // WriteWithNotifyHybrid: len超过buffer大小时返回错误（HCCL_E_PARA）
 // 设置完整的buffer和QPs配置，测试数据长度校验路径
-TEST_F(HostCpuRoceChannelTest, Ut_WriteWithNotifyHybrid_LenExceedsBuffer_Expect_HCCL_E_PARA)
+TEST_F(HostCpuRoceChannelTest, Ut_WriteWithNotifyHybrid_LenExceedsBuffer_Expect_HCCL_E_NOT_FOUND)
 {
     SetupSuccessfulConnectionMocks();
     auto impl_ = CreateInitAndConnect();
@@ -1293,7 +1273,7 @@ TEST_F(HostCpuRoceChannelTest, Ut_WriteWithNotifyHybrid_LenExceedsBuffer_Expect_
 
     // localRdmaRmaBuffer创建时size为666，设置len超过666以触发HCCL_E_PARA
     HcclResult ret = impl_->WriteWithNotifyHybrid((void*)0x0001, (void*)0x0002, 1000, 0);
-    EXPECT_EQ(ret, HCCL_E_PARA);
+    EXPECT_EQ(ret, HCCL_E_NOT_FOUND);
 
     impl_->isHybridMode_ = false; // 析构前设置为false避免调用HrtRaMrDereg
 }
@@ -1322,7 +1302,7 @@ TEST_F(HostCpuRoceChannelTest, Ut_WriteWithNotifyHybrid_EmptyQpInfos_Expect_HCCL
 }
 
 // WriteWithNotifyHybrid: len超过buffer大小时返回错误
-TEST_F(HostCpuRoceChannelTest, Ut_WriteWithNotifyHybrid_LenExceedsBufferSize_Expect_HCCL_E_PARA)
+TEST_F(HostCpuRoceChannelTest, Ut_WriteWithNotifyHybrid_LenExceedsBufferSize_Expect_HCCL_E_NOT_FOUND)
 {
     SetupSuccessfulConnectionMocks();
     auto impl_ = CreateInitAndConnect();
@@ -1347,7 +1327,7 @@ TEST_F(HostCpuRoceChannelTest, Ut_WriteWithNotifyHybrid_LenExceedsBufferSize_Exp
     impl_->remoteMemMsg_[hccl::MemType::ACK_NOTIFY_MEM].lkey = 1;
 
     HcclResult ret = impl_->WriteWithNotifyHybrid((void*)0x0001, (void*)0x0002, 1000, 0); // 超过 buffer size
-    EXPECT_EQ(ret, HCCL_E_PARA);
+    EXPECT_EQ(ret, HCCL_E_NOT_FOUND);
 
     impl_->isHybridMode_ = false; // 析构前设置为false避免调用HrtRaMrDereg
 }
@@ -1361,9 +1341,9 @@ TEST_F(HostCpuRoceChannelTest, Ut_NotifyWaitHybrid_Timeout_Expect_HCCL_E_TIMEOUT
     impl_->isHybridMode_ = true;
     impl_->connections_.clear(); // 清空connections_避免析构函数调用无效的HrtRaMrDereg
 
-    // 使用malloc分配内存，设置为0（不是expectedValue=1），会一直等到超时
-    auto notifyMem = malloc(sizeof(std::atomic<uint32_t>));
-    *reinterpret_cast<std::atomic<uint32_t>*>(notifyMem) = 0;
+    // 使用 RAII 原子变量，设置有效地址但保持 expectedValue=1 以外的值。
+    impl_->hybridNotifyValues_[hccl::DATA_NOTIFY_MEM] = std::make_unique<std::atomic<uint32_t>>(0U);
+    auto notifyMem = impl_->hybridNotifyValues_[hccl::DATA_NOTIFY_MEM].get();
     impl_->localMemMsg_[hccl::DATA_NOTIFY_MEM].addr = notifyMem;
     impl_->localMemMsg_[hccl::DATA_NOTIFY_MEM].len = sizeof(std::atomic<uint32_t>);
     impl_->localMemMsg_[hccl::DATA_NOTIFY_MEM].lkey = 0;
@@ -1373,35 +1353,19 @@ TEST_F(HostCpuRoceChannelTest, Ut_NotifyWaitHybrid_Timeout_Expect_HCCL_E_TIMEOUT
     EXPECT_EQ(ret, HCCL_E_TIMEOUT);
 
     impl_->isHybridMode_ = false; // 析构前设置为false避免调用HrtRaMrDereg
-    free(notifyMem);
 }
 
-// NotifyWaitHybrid: 内存未分配时仍然会超时（因为没有空指针检查）
-// 注意：由于NotifyWaitHybrid没有空指针检查，必须设置有效可访问的内存地址
-TEST_F(HostCpuRoceChannelTest, Ut_NotifyWaitHybrid_NullMemAddr_Expect_HCCL_E_TIMEOUT)
+// NotifyWaitHybrid: 无 owner 时拒绝访问空地址。
+TEST_F(HostCpuRoceChannelTest, Ut_NotifyWaitHybrid_NullMemAddr_Expect_HCCL_E_PARA)
 {
     SetupSuccessfulConnectionMocks();
     auto impl_ = CreateInitAndConnect();
-
     impl_->isHybridMode_ = true;
-    impl_->connections_.clear(); // 清空connections_避免析构函数调用无效的HrtRaMrDereg
-
-    // 由于代码没有空指针检查，必须使用有效的可访问内存
-    auto notifyMem = malloc(sizeof(std::atomic<uint32_t>));
-    *reinterpret_cast<std::atomic<uint32_t>*>(notifyMem) = 0;
-    impl_->localMemMsg_[hccl::ACK_NOTIFY_MEM].addr = notifyMem;
-    impl_->localMemMsg_[hccl::ACK_NOTIFY_MEM].len = sizeof(std::atomic<uint32_t>);
-    impl_->localMemMsg_[hccl::ACK_NOTIFY_MEM].lkey = 0;
-
-    // 使用1s超时
-    HcclResult ret = impl_->NotifyWaitHybrid(0, 1);
-    EXPECT_EQ(ret, HCCL_E_TIMEOUT);
-
-    impl_->isHybridMode_ = false; // 析构前设置为false避免调用HrtRaMrDereg
-    free(notifyMem);
+    impl_->connections_.clear();
+    EXPECT_EQ(impl_->NotifyWaitHybrid(0, 1), HCCL_E_PARA);
+    EXPECT_EQ(impl_->NotifyWaitHybrid(2, 1), HCCL_E_PARA);
 }
 
-// GetStatus: 混合模式下调用 ExchangeDataHybird
 TEST_F(HostCpuRoceChannelTest, Ut_GetStatus_HybridMode_Calls_ExchangeDataHybird)
 {
     DevType devType = DevType::DEV_TYPE_950;
@@ -1601,13 +1565,11 @@ TEST_F(HostCpuRoceChannelTest, Ut_BuildExchangeDataLengthHybird_CorrectSize)
     SetupSuccessfulConnectionMocks();
     auto impl_ = CreateInitAndConnect();
 
-    // 期望的计算公式:
-    // sizeof(u32)                    // qp数量
-    // + sizeof(hccl::MemMsg) * 2     // output、input buffer
-    // + sizeof(hccl::MemMsg) * 3     // 3个Notify
-    // + sizeof(u8)                   // atomic value
+    // qpNum + data/notify MemMsg + atomicWrite + deviceMemCount
+    // + payload/completion MemMsg + hostMemCount。
     HcclResult ret = impl_->BuildExchangeDataLengthHybird();
     EXPECT_EQ(ret, HCCL_SUCCESS);
+    EXPECT_EQ(impl_->exchangeDataTotalSize_, HYBRID_EXCHANGE_BODY_SIZE);
 }
 
 // BuildNotifyWrHybird: 正常流程，remoteNotifyIdx=0 (ACK_NOTIFY_MEM)
@@ -1680,12 +1642,14 @@ TEST_F(HostCpuRoceChannelTest, Ut_CreateNotifyHybird_MrRegSuccess_Expect_HCCL_SU
     HcclResult ret = impl_->CreateNotifyHybird(hccl::MemType::DATA_NOTIFY_MEM, 1);
     EXPECT_EQ(ret, HCCL_SUCCESS);
 
-    // 验证 localMemMsg_ 已正确设置（因为 connections_ 被清空，析构函数不会 delete 内存）
+    // 地址、长度、类型和 owner 由 RAII 共同维护；析构负责释放。
     EXPECT_NE(impl_->localMemMsg_[hccl::MemType::DATA_NOTIFY_MEM].addr, nullptr);
     EXPECT_EQ(impl_->localMemMsg_[hccl::MemType::DATA_NOTIFY_MEM].notifyId, 1u);
-    EXPECT_EQ(impl_->localMemMsg_[hccl::MemType::DATA_NOTIFY_MEM].len, 4u);
-    // 释放内存（模拟析构函数行为，因为 connections_ 已清空不会自动释放）
-    delete[] reinterpret_cast<int8_t*>(impl_->localMemMsg_[hccl::MemType::DATA_NOTIFY_MEM].addr);
+    EXPECT_EQ(impl_->localMemMsg_[hccl::MemType::DATA_NOTIFY_MEM].len, sizeof(std::atomic<uint32_t>));
+    ASSERT_NE(impl_->hybridNotifyValues_[hccl::MemType::DATA_NOTIFY_MEM], nullptr);
+    EXPECT_EQ(impl_->hybridNotifyValues_[hccl::MemType::DATA_NOTIFY_MEM]->load(), 0U);
+    EXPECT_EQ(impl_->localMemMsg_[hccl::MemType::DATA_NOTIFY_MEM].addr,
+        impl_->hybridNotifyValues_[hccl::MemType::DATA_NOTIFY_MEM].get());
     impl_->isHybridMode_ = false; // 析构前设置为 false 避免调用 HrtRaMrDereg
 }
 
@@ -1718,9 +1682,8 @@ TEST_F(HostCpuRoceChannelTest, Ut_CreateNotifyHybird_MrRegFailed_Expect_HCCL_E_M
     impl_->isHybridMode_ = false;
 }
 
-// CreateNotifyHybird: memset_s 失败，返回 HCCL_E_MEMORY
-// 本测试主要验证路径覆盖
-TEST_F(HostCpuRoceChannelTest, Ut_CreateNotifyHybird_MemsetFailed_Expect_HCCL_E_MEMORY)
+// CreateNotifyHybird: 原子通知内存必须初始化为 0。
+TEST_F(HostCpuRoceChannelTest, Ut_CreateNotifyHybird_InitializesAtomicToZero)
 {
     SetupSuccessfulConnectionMocks();
     auto impl_ = CreateInitAndConnect();
@@ -1742,6 +1705,8 @@ TEST_F(HostCpuRoceChannelTest, Ut_CreateNotifyHybird_MemsetFailed_Expect_HCCL_E_
 
     HcclResult ret = impl_->CreateNotifyHybird(hccl::MemType::DATA_NOTIFY_MEM, 2);
     EXPECT_EQ(ret, HCCL_SUCCESS);
+    ASSERT_NE(impl_->hybridNotifyValues_[hccl::DATA_NOTIFY_MEM], nullptr);
+    EXPECT_EQ(impl_->hybridNotifyValues_[hccl::DATA_NOTIFY_MEM]->load(), 0U);
 
     impl_->isHybridMode_ = false;
 }
@@ -1766,8 +1731,11 @@ TEST_F(HostCpuRoceChannelTest, Ut_CreateNotifyValueBufferHybird_Success_Expect_H
 
     HcclResult ret = impl_->CreateNotifyValueBufferHybird();
     EXPECT_EQ(ret, HCCL_SUCCESS);
+    ASSERT_NE(impl_->hybridNotifyValues_[hccl::MemType::NOTIFY_SRC_MEM], nullptr);
+    EXPECT_EQ(impl_->hybridNotifyValues_[hccl::MemType::NOTIFY_SRC_MEM]->load(), 1U);
+    EXPECT_EQ(impl_->localMemMsg_[hccl::MemType::NOTIFY_SRC_MEM].addr,
+        impl_->hybridNotifyValues_[hccl::MemType::NOTIFY_SRC_MEM].get());
 
-    delete[] reinterpret_cast<int8_t*>(impl_->localMemMsg_[hccl::MemType::NOTIFY_SRC_MEM].addr);
     impl_->isHybridMode_ = false;
 }
 
@@ -1800,96 +1768,101 @@ TEST_F(HostCpuRoceChannelTest, Ut_CreateNotifyBufferHybird_Success_Expect_HCCL_S
     EXPECT_EQ(size, kBufSize - sizeof(hccl::MemMsg));
 
     if (impl_->localMemMsg_[hccl::MemType::DATA_NOTIFY_MEM].addr != nullptr) {
-        delete[] reinterpret_cast<int8_t*>(impl_->localMemMsg_[hccl::MemType::DATA_NOTIFY_MEM].addr);
+        impl_->hybridNotifyValues_[hccl::MemType::DATA_NOTIFY_MEM].reset();
         impl_->localMemMsg_[hccl::MemType::DATA_NOTIFY_MEM].addr = nullptr;
     }
     impl_->isHybridMode_ = false;
     delete[] buffer;
 }
 
-TEST_F(HostCpuRoceChannelTest, Ut_ExchangeCapability_DirectCall_Success_Expect_HCCL_SUCCESS)
-{
-    DevType devType = DevType::DEV_TYPE_950;
-    MOCKER(hrtGetDeviceType).stubs().with(outBound(devType)).will(returnValue(HCCL_SUCCESS));
-    MOCKER_CPP(&Hccl::Socket::GetStatus).stubs().will(returnValue((Hccl::SocketStatus)Hccl::SocketStatus::OK));
-    MOCKER_CPP(&Hccl::Socket::Send).stubs().will(returnValue(true));
-    MOCKER_CPP(&Hccl::Socket::Recv).stubs().will(returnValue(true));
-    MOCKER_CPP(&HostRdmaConnection::CreateQp).stubs().will(returnValue(HCCL_SUCCESS));
-    MOCKER_CPP(&HostRdmaConnection::ModifyQp).stubs().will(returnValue(HCCL_SUCCESS));
-    MOCKER_CPP(&HostCpuRoceChannel::IbvPostRecv).stubs().will(returnValue(HCCL_SUCCESS));
-    MOCKER_CPP(&HostCpuRoceChannel::NotifyVecPack).stubs().with(mockcpp::any()).will(returnValue(HCCL_SUCCESS));
-    MOCKER_CPP(&HostCpuRoceChannel::ConnVecPack).stubs().with(mockcpp::any()).will(returnValue(HCCL_SUCCESS));
-    MOCKER_CPP(&HostCpuRoceChannel::BufferVecPack).stubs().with(mockcpp::any()).will(returnValue(HCCL_SUCCESS));
-    MOCKER_CPP(&HostCpuRoceChannel::NotifyVecUnpack).stubs().with(mockcpp::any()).will(returnValue(HCCL_SUCCESS));
-    MOCKER_CPP(&HostCpuRoceChannel::ConnVecUnpackProc).stubs().with(mockcpp::any()).will(returnValue(HCCL_SUCCESS));
-    MOCKER_CPP(&HostCpuRoceChannel::RmtBufferVecUnpackProc)
-        .stubs()
-        .with(mockcpp::any())
-        .will(returnValue(HCCL_SUCCESS));
-    MOCKER_CPP(&HostCpuRoceChannel::ExchangeData).stubs().will(returnValue(HCCL_SUCCESS));
-
-    void* memHandle = static_cast<void*>(localRdmaRmaBuffer.get());
-    channelDesc.memHandles = &memHandle;
-    channelDesc.memHandleNum = 1;
-    channelDesc.notifyNum = 4;
-    auto impl_ = std::make_unique<hcomm::HostCpuRoceChannel>(endpointHandle, channelDesc);
-    EXPECT_EQ(impl_->Init(), HCCL_SUCCESS);
-
-    impl_->rdmaStatus_ = HostCpuRoceChannel::RdmaStatus::SOCKET_OK;
-    HcclResult ret = impl_->ExchangeCapability();
-    EXPECT_EQ(ret, HCCL_SUCCESS);
-}
-
-TEST_F(HostCpuRoceChannelTest, Ut_RegisterUserMemHybird_Success_Expect_HCCL_SUCCESS)
+TEST_F(HostCpuRoceChannelTest, Ut_ExchangeCapability_EmptyPeer_Reject)
 {
     SetupSuccessfulConnectionMocks();
     auto impl_ = CreateInitAndConnect();
+    impl_->remoteEp_.loc.locType = ENDPOINT_LOC_TYPE_DEVICE;
+    MOCKER_CPP(&Hccl::Socket::Recv).stubs().will(returnValue(true));
+    EXPECT_EQ(impl_->ExchangeCapability(), HCCL_E_PARA);
+    EXPECT_FALSE(impl_->isHybridMode_);
+}
 
+TEST_F(HostCpuRoceChannelTest, Ut_ExchangeCapability_NativeHostPeer_DoesNotWriteCapability)
+{
+    SetupSuccessfulConnectionMocks();
+    auto impl_ = CreateInitAndConnect();
+    impl_->remoteEp_.loc.locType = ENDPOINT_LOC_TYPE_HOST;
+    MOCKER_CPP(&Hccl::Socket::Send).stubs().will(returnValue(false));
+    EXPECT_EQ(impl_->ExchangeCapability(), HCCL_SUCCESS);
+    EXPECT_FALSE(impl_->isHybridMode_);
+}
+
+TEST_F(HostCpuRoceChannelTest, Ut_RegisterUserMemHybird_ReusesRegisteredMrPair)
+{
+    SetupSuccessfulConnectionMocks();
+    auto impl_ = CreateInitAndConnect();
     impl_->isHybridMode_ = true;
     impl_->connections_.clear();
-    static auto dummyConn = std::make_unique<hcomm::HostRdmaConnection>(nullptr, (void*)0x1000);
-    impl_->connections_.push_back(std::move(dummyConn));
+    auto completionBuffer = std::make_shared<Hccl::Buffer>(static_cast<uintptr_t>(0x9000U), 8U);
+    auto completion = std::make_shared<Hccl::LocalRdmaRmaBuffer>(completionBuffer, reinterpret_cast<void*>(0x1000000));
+    MOCKER(HrtRaMrReg).stubs().will(returnValue(HCCL_E_INTERNAL));
+    MOCKER(HrtRaMrDereg).stubs().will(returnValue(HCCL_E_INTERNAL));
 
-    impl_->localRmaBuffers_.emplace_back(localRdmaRmaBuffer.get());
-
-    Hccl::QpInfo qpInfo;
-    qpInfo.qpHandle = reinterpret_cast<void*>(0x4000);
-    MOCKER_CPP(&HostRdmaConnection::GetQpInfo).stubs().will(returnValue(qpInfo));
-    MOCKER(HrtRaMrReg).stubs().will(returnValue(HCCL_SUCCESS));
-
-    HcclResult ret = impl_->RegisterUserMemHybird();
-    EXPECT_EQ(ret, HCCL_SUCCESS);
-    EXPECT_EQ(impl_->localMemMsg_[hccl::USER_OUTPUT_MEM].addr, reinterpret_cast<void*>(localRdmaRmaBuffer->GetAddr()));
-    EXPECT_EQ(impl_->localMemMsg_[hccl::USER_OUTPUT_MEM].notifyId, INVALID_DPU_NOTIFY_ID);
-
-    impl_->isHybridMode_ = false;
+    for (bool completionFirst : {false, true}) {
+        impl_->localRmaBuffers_.clear();
+        impl_->localRmaBuffers_ = completionFirst
+            ? std::vector<Hccl::LocalRdmaRmaBuffer*>{completion.get(), localRdmaRmaBuffer.get()}
+            : std::vector<Hccl::LocalRdmaRmaBuffer*>{localRdmaRmaBuffer.get(), completion.get()};
+        EXPECT_EQ(impl_->RegisterUserMemHybird(), HCCL_SUCCESS);
+        const auto& payload = impl_->localMemMsg_[hccl::USER_INPUT_MEM];
+        EXPECT_EQ(payload.addr, reinterpret_cast<void*>(localRdmaRmaBuffer->GetAddr()));
+        EXPECT_EQ(payload.len, localRdmaRmaBuffer->GetSize());
+        EXPECT_EQ(payload.lkey, localRdmaRmaBuffer->GetLkey());
+        EXPECT_EQ(payload.notifyId, INVALID_DPU_NOTIFY_ID);
+        EXPECT_EQ(payload.mrRegFlag, 0);
+        const auto& flag = impl_->localMemMsg_[hccl::USER_OUTPUT_MEM];
+        EXPECT_EQ(flag.addr, reinterpret_cast<void*>(completion->GetAddr()));
+        EXPECT_EQ(flag.len, HYBRID_COMPLETION_SIZE);
+        EXPECT_EQ(flag.lkey, completion->GetLkey());
+        EXPECT_EQ(flag.notifyId, INVALID_DPU_NOTIFY_ID);
+        EXPECT_EQ(flag.mrRegFlag, 0);
+        size_t localPayload = 0U;
+        size_t localFlag = 0U;
+        EXPECT_EQ(impl_->FindLocalBuffer(localRdmaRmaBuffer->GetAddr(), 1U, localPayload), HCCL_SUCCESS);
+        EXPECT_EQ(impl_->FindLocalBuffer(completion->GetAddr(), HYBRID_COMPLETION_SIZE, localFlag), HCCL_SUCCESS);
+        EXPECT_NE(localPayload, localFlag);
+    }
 }
 
 TEST_F(HostCpuRoceChannelTest, Ut_BuildExchangeDataHybird_Success_Expect_HCCL_SUCCESS)
 {
     SetupSuccessfulConnectionMocks();
     auto impl_ = CreateInitAndConnect();
-
     impl_->isHybridMode_ = true;
     impl_->connections_.clear();
     static auto dummyConn = std::make_unique<hcomm::HostRdmaConnection>(nullptr, (void*)0x1000);
     impl_->connections_.push_back(std::move(dummyConn));
-
-    impl_->localRmaBuffers_.emplace_back(localRdmaRmaBuffer.get());
-
-    Hccl::QpInfo qpInfo;
+    Hccl::QpInfo qpInfo{};
     qpInfo.qpHandle = reinterpret_cast<void*>(0x4000);
     MOCKER_CPP(&HostRdmaConnection::GetQpInfo).stubs().will(returnValue(qpInfo));
     MOCKER(HrtRaMrReg).stubs().will(returnValue(HCCL_SUCCESS));
+    impl_->localMemMsg_[hccl::USER_INPUT_MEM].addr = reinterpret_cast<void*>(0x6000U);
+    impl_->localMemMsg_[hccl::USER_INPUT_MEM].len = 64U;
+    impl_->localMemMsg_[hccl::USER_INPUT_MEM].lkey = 1U;
+    impl_->localMemMsg_[hccl::USER_OUTPUT_MEM].addr = reinterpret_cast<void*>(0x6100U);
+    impl_->localMemMsg_[hccl::USER_OUTPUT_MEM].len = HYBRID_COMPLETION_SIZE;
+    impl_->localMemMsg_[hccl::USER_OUTPUT_MEM].lkey = 2U;
 
-    impl_->localMemMsg_[hccl::USER_OUTPUT_MEM].addr = reinterpret_cast<void*>(localRdmaRmaBuffer->GetAddr());
-    impl_->localMemMsg_[hccl::USER_OUTPUT_MEM].len = localRdmaRmaBuffer->GetSize();
-    impl_->localMemMsg_[hccl::USER_OUTPUT_MEM].lkey = 1;
-
-    HcclResult ret = impl_->BuildExchangeDataHybird();
-    EXPECT_EQ(ret, HCCL_SUCCESS);
-
-    impl_->isHybridMode_ = false;
+    EXPECT_EQ(impl_->BuildExchangeDataHybird(), HCCL_SUCCESS);
+    EXPECT_EQ(impl_->exchangeDataForSend_.size(), HYBRID_EXCHANGE_BODY_SIZE);
+    hccl::MemMsg remoteNotify{};
+    hccl::MemMsg remoteSrc{};
+    hccl::MemMsg remotePayload{};
+    hccl::MemMsg remoteCompletion{};
+    uint8_t atomicWrite = 1U;
+    ASSERT_EQ(ParseHybridExchange(impl_->exchangeDataForSend_.data(), impl_->exchangeDataForSend_.size(),
+        remoteNotify, remoteSrc, atomicWrite, remotePayload, remoteCompletion), HCCL_SUCCESS);
+    EXPECT_EQ(remotePayload.addr, impl_->localMemMsg_[hccl::USER_INPUT_MEM].addr);
+    EXPECT_EQ(remoteCompletion.addr, impl_->localMemMsg_[hccl::USER_OUTPUT_MEM].addr);
+    EXPECT_EQ(remoteCompletion.len, HYBRID_COMPLETION_SIZE);
 }
 
 TEST_F(HostCpuRoceChannelTest, Ut_GetRemoteAddrHybird_Success_Expect_HCCL_SUCCESS)
@@ -1917,33 +1890,40 @@ TEST_F(HostCpuRoceChannelTest, Ut_ParseRecvExchangeDataHybird_Success_Expect_HCC
 {
     SetupSuccessfulConnectionMocks();
     auto impl_ = CreateInitAndConnect();
-
     impl_->isHybridMode_ = true;
+    hccl::MemMsg dataNotify{};
+    dataNotify.addr = reinterpret_cast<void*>(0x6000U);
+    dataNotify.len = 4U;
+    dataNotify.lkey = 1U;
+    hccl::MemMsg notifySrc{};
+    notifySrc.addr = reinterpret_cast<void*>(0x7000U);
+    notifySrc.len = 4U;
+    notifySrc.lkey = 2U;
+    RoceMemDetails payload{};
+    payload.addr = 0x8000U;
+    payload.size = 64U;
+    payload.key = 3U;
+    RoceMemDetails completion{};
+    completion.addr = 0x9000U;
+    completion.size = HYBRID_COMPLETION_SIZE;
+    completion.key = 4U;
+    ASSERT_EQ(BuildHybridExchange(1U, dataNotify, notifySrc, 0U, payload, completion, impl_->exchangeDataForRecv_),
+        HCCL_SUCCESS);
 
-    impl_->remoteMemMsg_[hccl::USER_OUTPUT_MEM].addr = reinterpret_cast<void*>(0x6000);
-    impl_->remoteMemMsg_[hccl::USER_OUTPUT_MEM].len = 64;
-    impl_->remoteMemMsg_[hccl::USER_OUTPUT_MEM].lkey = 1;
-    impl_->remoteMemMsg_[hccl::USER_INPUT_MEM].addr = reinterpret_cast<void*>(0x6000);
-    impl_->remoteMemMsg_[hccl::USER_INPUT_MEM].len = 64;
-    impl_->remoteMemMsg_[hccl::USER_INPUT_MEM].lkey = 1;
-    impl_->remoteMemMsg_[hccl::DATA_NOTIFY_MEM].addr = reinterpret_cast<void*>(0x6000);
-    impl_->remoteMemMsg_[hccl::DATA_NOTIFY_MEM].len = 64;
-    impl_->remoteMemMsg_[hccl::DATA_NOTIFY_MEM].lkey = 1;
-    impl_->remoteMemMsg_[hccl::ACK_NOTIFY_MEM].addr = reinterpret_cast<void*>(0x6000);
-    impl_->remoteMemMsg_[hccl::ACK_NOTIFY_MEM].len = 64;
-    impl_->remoteMemMsg_[hccl::ACK_NOTIFY_MEM].lkey = 1;
-    impl_->remoteMemMsg_[hccl::DATA_ACK_NOTIFY_MEM].addr = reinterpret_cast<void*>(0x6000);
-    impl_->remoteMemMsg_[hccl::DATA_ACK_NOTIFY_MEM].len = 64;
-    impl_->remoteMemMsg_[hccl::DATA_ACK_NOTIFY_MEM].lkey = 1;
-
-    impl_->BuildExchangeDataLengthHybird();
-    impl_->exchangeDataForRecv_.resize(impl_->exchangeDataTotalSize_);
-
-    HcclResult ret = impl_->ParseRecvExchangeDataHybird();
-    EXPECT_EQ(ret, HCCL_SUCCESS);
-    EXPECT_EQ(impl_->rmtRmaBuffers_.size(), 1u);
-
-    impl_->isHybridMode_ = false;
+    EXPECT_EQ(impl_->ParseRecvExchangeDataHybird(), HCCL_SUCCESS);
+    ASSERT_EQ(impl_->rmtRmaBuffers_.size(), 2U);
+    EXPECT_EQ(impl_->rmtRmaBuffers_[0]->GetAddr(), payload.addr);
+    EXPECT_EQ(impl_->rmtRmaBuffers_[0]->GetSize(), payload.size);
+    EXPECT_EQ(impl_->rmtRmaBuffers_[0]->GetRkey(), payload.key);
+    EXPECT_EQ(impl_->rmtRmaBuffers_[1]->GetAddr(), completion.addr);
+    EXPECT_EQ(impl_->rmtRmaBuffers_[1]->GetSize(), completion.size);
+    EXPECT_EQ(impl_->rmtRmaBuffers_[1]->GetRkey(), completion.key);
+    size_t payloadIndex = 0U;
+    size_t completionIndex = 0U;
+    EXPECT_EQ(impl_->FindRemoteBuffer(payload.addr, payload.size, payloadIndex), HCCL_SUCCESS);
+    EXPECT_EQ(impl_->FindRemoteBuffer(completion.addr, completion.size, completionIndex), HCCL_SUCCESS);
+    EXPECT_NE(payloadIndex, completionIndex);
+    EXPECT_EQ(impl_->FindRemoteBuffer(completion.addr, completion.size + 1U, completionIndex), HCCL_E_NOT_FOUND);
 }
 
 TEST_F(HostCpuRoceChannelTest, Ut_BufferVecPack_Success_Expect_HCCL_SUCCESS)
@@ -2351,4 +2331,269 @@ TEST_F(HostCpuRoceChannelTest, Ut_RmtBufferVecUnpackProc_When_RmtNumNormal_Expec
 
     EXPECT_EQ(impl_->RmtBufferVecUnpackProc(recvStream), HCCL_SUCCESS);
     EXPECT_EQ(impl_->rmtRmaBuffers_.size(), 1U);
+}
+
+
+namespace {
+RoceMemDetails MakeHybridPayload()
+{
+    RoceMemDetails payload{};
+    payload.addr = 0x100000U;
+    payload.devAddr = payload.addr;
+    payload.size = 0x200000U;
+    payload.key = 0x1234U;
+    return payload;
+}
+
+RoceMemDetails MakeHybridCompletion()
+{
+    RoceMemDetails completion{};
+    completion.addr = 0x400000U;
+    completion.devAddr = completion.addr;
+    completion.size = HYBRID_COMPLETION_SIZE;
+    completion.key = 0x5678U;
+    return completion;
+}
+
+HcclResult BuildValidHybridExchange(std::vector<uint8_t>& bytes, RoceMemDetails payload = MakeHybridPayload(),
+    RoceMemDetails completion = MakeHybridCompletion())
+{
+    hccl::MemMsg dataNotify{};
+    dataNotify.addr = reinterpret_cast<void*>(0x3000U);
+    dataNotify.len = 4U;
+    dataNotify.lkey = 10U;
+    hccl::MemMsg notifySrc{};
+    notifySrc.addr = reinterpret_cast<void*>(0x4000U);
+    notifySrc.len = 4U;
+    notifySrc.lkey = 20U;
+    return BuildHybridExchange(1U, dataNotify, notifySrc, 0U, payload, completion, bytes);
+}
+} // namespace
+
+TEST(HybridRoceExchangeTest, RoundTripPreservesNotifyAndMemoryPair)
+{
+    hccl::MemMsg dataNotify{};
+    dataNotify.addr = reinterpret_cast<void*>(0x3000U);
+    dataNotify.len = 4U;
+    dataNotify.lkey = 10U;
+    hccl::MemMsg notifySrc{};
+    notifySrc.addr = reinterpret_cast<void*>(0x4000U);
+    notifySrc.len = 4U;
+    notifySrc.lkey = 20U;
+    std::vector<uint8_t> bytes;
+    ASSERT_EQ(BuildHybridExchange(1U, dataNotify, notifySrc, 0U,
+        MakeHybridPayload(), MakeHybridCompletion(), bytes), HCCL_SUCCESS);
+    EXPECT_EQ(bytes.size(), HYBRID_EXCHANGE_BODY_SIZE);
+    hccl::MemMsg remoteNotify{};
+    hccl::MemMsg remoteSrc{};
+    hccl::MemMsg remotePayload{};
+    hccl::MemMsg remoteCompletion{};
+    uint8_t atomicWrite = 1U;
+    ASSERT_EQ(ParseHybridExchange(bytes.data(), bytes.size(), remoteNotify, remoteSrc, atomicWrite,
+        remotePayload, remoteCompletion), HCCL_SUCCESS);
+    EXPECT_EQ(remoteNotify.addr, dataNotify.addr);
+    EXPECT_EQ(remoteNotify.lkey, dataNotify.lkey);
+    EXPECT_EQ(remoteSrc.addr, notifySrc.addr);
+    EXPECT_EQ(atomicWrite, 0U);
+    EXPECT_EQ(remotePayload.addr, reinterpret_cast<void*>(0x100000U));
+    EXPECT_EQ(remotePayload.len, 0x200000U);
+    EXPECT_EQ(remotePayload.lkey, 0x1234U);
+    EXPECT_EQ(remotePayload.mrRegFlag, 0);
+    EXPECT_EQ(remoteCompletion.addr, reinterpret_cast<void*>(0x400000U));
+    EXPECT_EQ(remoteCompletion.len, HYBRID_COMPLETION_SIZE);
+    EXPECT_EQ(remoteCompletion.lkey, 0x5678U);
+    EXPECT_EQ(remoteCompletion.mrRegFlag, 0);
+}
+
+TEST(HybridRoceExchangeTest, RejectsShortAndTrailingBodies)
+{
+    hccl::MemMsg dataNotify{};
+    dataNotify.addr = reinterpret_cast<void*>(0x3000U);
+    hccl::MemMsg notifySrc{};
+    notifySrc.addr = reinterpret_cast<void*>(0x4000U);
+    std::vector<uint8_t> bytes;
+    ASSERT_EQ(BuildValidHybridExchange(bytes), HCCL_SUCCESS);
+    hccl::MemMsg a{};
+    hccl::MemMsg b{};
+    hccl::MemMsg payload{};
+    hccl::MemMsg completion{};
+    uint8_t atomicWrite = 0U;
+    EXPECT_NE(ParseHybridExchange(bytes.data(), bytes.size() - 1U, a, b, atomicWrite, payload, completion),
+        HCCL_SUCCESS);
+    bytes.push_back(0U);
+    EXPECT_NE(ParseHybridExchange(bytes.data(), bytes.size(), a, b, atomicWrite, payload, completion), HCCL_SUCCESS);
+}
+
+TEST(HybridRoceExchangeTest, RejectsInvalidHeaderBeforeAllocation)
+{
+    HybridExchangeHeader header{
+        HYBRID_EXCHANGE_MAGIC, HYBRID_EXCHANGE_VERSION, sizeof(HybridExchangeHeader), HYBRID_EXCHANGE_BODY_SIZE, 0U};
+    EXPECT_TRUE(ParseHybridExchangeHeader(reinterpret_cast<uint8_t*>(&header), sizeof(header)));
+    header.magic = 0U;
+    EXPECT_FALSE(ParseHybridExchangeHeader(reinterpret_cast<uint8_t*>(&header), sizeof(header)));
+    header.magic = HYBRID_EXCHANGE_MAGIC;
+    header.version++;
+    EXPECT_FALSE(ParseHybridExchangeHeader(reinterpret_cast<uint8_t*>(&header), sizeof(header)));
+    header.version = HYBRID_EXCHANGE_VERSION;
+    header.bodySize = UINT32_MAX;
+    EXPECT_FALSE(ParseHybridExchangeHeader(reinterpret_cast<uint8_t*>(&header), sizeof(header)));
+    header.bodySize = HYBRID_EXCHANGE_BODY_SIZE;
+    header.headerSize = 0U;
+    EXPECT_FALSE(ParseHybridExchangeHeader(reinterpret_cast<uint8_t*>(&header), sizeof(header)));
+}
+
+TEST(HybridRoceExchangeTest, RejectsUnsupportedMrCount)
+{
+    hccl::MemMsg dataNotify{};
+    dataNotify.addr = reinterpret_cast<void*>(0x3000U);
+    hccl::MemMsg notifySrc{};
+    notifySrc.addr = reinterpret_cast<void*>(0x4000U);
+    std::vector<uint8_t> bytes;
+    ASSERT_EQ(BuildValidHybridExchange(bytes), HCCL_SUCCESS);
+    const size_t countOffset = sizeof(uint32_t) + 2U * sizeof(hccl::MemMsg) + sizeof(uint8_t);
+    const uint32_t invalidCount = 0U;
+    ASSERT_EQ(memcpy_s(bytes.data() + countOffset, sizeof(invalidCount), &invalidCount, sizeof(invalidCount)), EOK);
+    hccl::MemMsg a{};
+    hccl::MemMsg b{};
+    hccl::MemMsg payload{};
+    hccl::MemMsg completion{};
+    uint8_t atomicWrite = 0U;
+    EXPECT_NE(ParseHybridExchange(bytes.data(), bytes.size(), a, b, atomicWrite, payload, completion), HCCL_SUCCESS);
+}
+
+TEST(HybridRoceExchangeTest, ClassifiesMemoryPairIndependentOfOrder)
+{
+    hccl::MemMsg payload{};
+    payload.addr = reinterpret_cast<void*>(0x1000U);
+    payload.len = 0x2000U;
+    payload.lkey = 1U;
+    hccl::MemMsg completion{};
+    completion.addr = reinterpret_cast<void*>(0x4000U);
+    completion.len = HYBRID_COMPLETION_SIZE;
+    completion.lkey = 2U;
+    hccl::MemMsg actualPayload{};
+    hccl::MemMsg actualCompletion{};
+    ASSERT_EQ(ClassifyHybridMemoryPair(payload, completion, actualPayload, actualCompletion), HCCL_SUCCESS);
+    EXPECT_EQ(actualPayload.addr, payload.addr);
+    EXPECT_EQ(actualCompletion.addr, completion.addr);
+    ASSERT_EQ(ClassifyHybridMemoryPair(completion, payload, actualPayload, actualCompletion), HCCL_SUCCESS);
+    EXPECT_EQ(actualPayload.addr, payload.addr);
+    EXPECT_EQ(actualCompletion.addr, completion.addr);
+}
+
+TEST(HybridRoceExchangeTest, RejectsInvalidMemoryPairs)
+{
+    const RoceMemDetails validPayload = MakeHybridPayload();
+    const RoceMemDetails validCompletion = MakeHybridCompletion();
+    std::vector<std::pair<RoceMemDetails, RoceMemDetails>> cases;
+    RoceMemDetails invalid = validCompletion;
+    invalid.size = 4U;
+    cases.emplace_back(validPayload, invalid);
+    invalid = validPayload;
+    invalid.size = HYBRID_COMPLETION_SIZE;
+    cases.emplace_back(invalid, validCompletion);
+    invalid = validPayload;
+    invalid.size = 0U;
+    cases.emplace_back(invalid, validCompletion);
+    invalid = validPayload;
+    invalid.addr = 0U;
+    cases.emplace_back(invalid, validCompletion);
+    invalid = validPayload;
+    invalid.addr = UINT64_MAX - 1U;
+    cases.emplace_back(invalid, validCompletion);
+    invalid = validCompletion;
+    invalid.addr = validPayload.addr + 8U;
+    cases.emplace_back(validPayload, invalid);
+
+    for (size_t i = 0U; i < cases.size(); ++i) {
+        SCOPED_TRACE(testing::Message() << "invalid pair index=" << i);
+        std::vector<uint8_t> bytes;
+        EXPECT_NE(BuildValidHybridExchange(bytes, cases[i].first, cases[i].second), HCCL_SUCCESS);
+    }
+}
+
+TEST(HybridRoceExchangeTest, RejectsInvalidQpAndAtomicMode)
+{
+    hccl::MemMsg dataNotify{};
+    dataNotify.addr = reinterpret_cast<void*>(0x3000U);
+    hccl::MemMsg notifySrc{};
+    notifySrc.addr = reinterpret_cast<void*>(0x4000U);
+    std::vector<uint8_t> bytes;
+    EXPECT_EQ(BuildHybridExchange(0U, dataNotify, notifySrc, 0U,
+        MakeHybridPayload(), MakeHybridCompletion(), bytes), HCCL_E_NOT_SUPPORT);
+    EXPECT_EQ(BuildHybridExchange(1U, dataNotify, notifySrc, 1U,
+        MakeHybridPayload(), MakeHybridCompletion(), bytes), HCCL_E_NOT_SUPPORT);
+
+    ASSERT_EQ(BuildValidHybridExchange(bytes), HCCL_SUCCESS);
+    const size_t atomicOffset = sizeof(uint32_t) + 2U * sizeof(hccl::MemMsg);
+    bytes[atomicOffset] = 1U;
+    hccl::MemMsg a{};
+    hccl::MemMsg b{};
+    hccl::MemMsg payload{};
+    hccl::MemMsg completion{};
+    uint8_t atomicWrite = 0U;
+    EXPECT_EQ(ParseHybridExchange(bytes.data(), bytes.size(), a, b, atomicWrite, payload, completion),
+        HCCL_E_NOT_SUPPORT);
+}
+
+TEST(HybridRoceExchangeTest, RejectsInvalidHostMemCount)
+{
+    std::vector<uint8_t> bytes;
+    ASSERT_EQ(BuildValidHybridExchange(bytes), HCCL_SUCCESS);
+    const size_t countOffset = HYBRID_EXCHANGE_BODY_SIZE - sizeof(uint32_t);
+    const uint32_t invalidCount = 1U;
+    ASSERT_EQ(memcpy_s(bytes.data() + countOffset, sizeof(invalidCount), &invalidCount, sizeof(invalidCount)), EOK);
+    hccl::MemMsg a{};
+    hccl::MemMsg b{};
+    hccl::MemMsg payload{};
+    hccl::MemMsg completion{};
+    uint8_t atomicWrite = 0U;
+    EXPECT_NE(ParseHybridExchange(bytes.data(), bytes.size(), a, b, atomicWrite, payload, completion), HCCL_SUCCESS);
+}
+
+TEST(HybridRoceExchangeTest, RejectsV1HeaderShortHeaderAndReservedBits)
+{
+    HybridExchangeHeader header{
+        HYBRID_EXCHANGE_MAGIC, HYBRID_EXCHANGE_VERSION, sizeof(HybridExchangeHeader), HYBRID_EXCHANGE_BODY_SIZE, 0U};
+    header.version = 1U;
+    EXPECT_FALSE(ParseHybridExchangeHeader(reinterpret_cast<uint8_t*>(&header), sizeof(header)));
+    header.version = HYBRID_EXCHANGE_VERSION;
+    header.reserved = 1U;
+    EXPECT_FALSE(ParseHybridExchangeHeader(reinterpret_cast<uint8_t*>(&header), sizeof(header)));
+    EXPECT_FALSE(ParseHybridExchangeHeader(reinterpret_cast<uint8_t*>(&header), sizeof(header) - 1U));
+    EXPECT_FALSE(ParseHybridExchangeHeader(nullptr, sizeof(header)));
+}
+
+TEST(HybridRoceExchangeTest, RangeChecksDoNotOverflow)
+{
+    EXPECT_TRUE(IsMemoryRangeInside(0x1000U, 0x100U, 0x1000U, 0x1000U));
+    EXPECT_TRUE(IsMemoryRangeInside(0x2000U, 0U, 0x1000U, 0x1000U));
+    EXPECT_FALSE(IsMemoryRangeInside(UINT64_MAX - 1U, 4U, 0U, UINT64_MAX));
+    EXPECT_FALSE(IsMemoryRangeInside(0xFFFU, 1U, 0x1000U, 0x1000U));
+    EXPECT_FALSE(IsMemoryRangeInside(0x2001U, 0U, 0x1000U, 0x1000U));
+}
+
+TEST(HybridRoceCapabilityTest, RequiresV2AndHybridFeature)
+{
+    RoCECapability cap{};
+    cap.InitDefaults();
+    EXPECT_TRUE(cap.Validate());
+    EXPECT_TRUE(cap.SupportsHybrid());
+    cap.version = 1U;
+    EXPECT_FALSE(cap.Validate());
+    cap.version = ROCE_CAPABILITY_VERSION;
+    cap.totalLength = sizeof(RoCECapability) + 1U;
+    EXPECT_FALSE(cap.Validate());
+    cap.totalLength = sizeof(RoCECapability);
+    cap.reserved[0] = 0U;
+    EXPECT_FALSE(cap.SupportsHybrid());
+}
+
+TEST(HybridRoceCapabilityTest, RejectsMissingOrMultipleConnections)
+{
+    HcommChannelDesc desc{};
+    HostCpuRoceChannel channel(nullptr, desc);
+    EXPECT_EQ(channel.ConnectSingleQpHybrid([]() { return false; }), HCCL_E_NOT_SUPPORT);
+    channel.connections_.resize(2U);
+    EXPECT_EQ(channel.ConnectSingleQpHybrid([]() { return false; }), HCCL_E_NOT_SUPPORT);
 }

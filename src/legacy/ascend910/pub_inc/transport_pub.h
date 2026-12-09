@@ -249,6 +249,8 @@ public:
     // 自定义算子交换内存
     std::vector<DeviceMem> userDeviceMem{};
     std::vector<HostMem> userHostMem{};
+    std::vector<RoceMemDetails> hybridRegisteredMems{};
+    bool useRegisteredMemsForHybrid{false};
     bool isIndOp{false};
 
     // link特性位图: bit0:0x1支持WRITE操作（源端发起数据传输，优选项）
@@ -300,6 +302,8 @@ public:
         mem = (that.mem);
         userDeviceMem = (that.userDeviceMem);
         userHostMem = (that.userHostMem);
+        hybridRegisteredMems = (that.hybridRegisteredMems);
+        useRegisteredMemsForHybrid = (that.useRegisteredMemsForHybrid);
         isIndOp = (that.isIndOp);
         linkAttribute = (that.linkAttribute);
         sockets = (that.sockets);
@@ -353,6 +357,8 @@ public:
             mem = (that.mem);
             userDeviceMem = (that.userDeviceMem);
             userHostMem = (that.userHostMem);
+            hybridRegisteredMems = (that.hybridRegisteredMems);
+            useRegisteredMemsForHybrid = (that.useRegisteredMemsForHybrid);
             isIndOp = (that.isIndOp);
             linkAttribute = (that.linkAttribute);
             sockets = (that.sockets);

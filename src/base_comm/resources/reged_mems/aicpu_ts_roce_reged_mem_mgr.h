@@ -42,6 +42,7 @@ public:
     HcclResult GetAllMemHandles(void** memHandles, uint32_t* memHandleNum) override;
 
     HcclResult GetAllMemDetails(std::vector<RoceMemDetails>& localOut, std::vector<RoceMemDetails>& remoteOut) const;
+    HcclResult GatherLocalMemDetails(std::vector<RoceMemDetails>& localOut) const;
 
 private:
     using RemoteRdmaRmaBufferMgr
@@ -62,7 +63,6 @@ private:
     void CleanupBufferRecords(
         const void* memHandle, hccl::LocalRdmaRmaBuffer* buffer, const hccl::BufferKey<uintptr_t, u64>& ownKey);
 
-    HcclResult GatherLocalMemDetails(std::vector<RoceMemDetails>& localOut) const;
     HcclResult AppendLocalNotifyMemDetails(std::vector<RoceMemDetails>& localOut) const;
     void GatherRemoteMemDetails(std::vector<RoceMemDetails>& remoteOut) const;
 

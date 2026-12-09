@@ -12,6 +12,7 @@
 #define HOST_CPU_ROCE_CHANNEL_H
 
 #include <array>
+#include <atomic>
 #include <cstdint>
 #include <functional>
 #include <memory>
@@ -198,9 +199,11 @@ private:
     uint32_t localNotifySize_;
     uint32_t localNotifyAccess_;
 
-    std::array<hccl::MemMsg, static_cast<u32>(hccl::MemType::MEM_TYPE_RESERVED)> localMemMsg_;
-    std::array<hccl::MemMsg, static_cast<u32>(hccl::MemType::MEM_TYPE_RESERVED)> remoteMemMsg_;
-    uint64_t exchangeDataTotalSize_;
+    std::array<hccl::MemMsg, static_cast<u32>(hccl::MemType::MEM_TYPE_RESERVED)> localMemMsg_{};
+    std::array<hccl::MemMsg, static_cast<u32>(hccl::MemType::MEM_TYPE_RESERVED)> remoteMemMsg_{};
+    std::array<std::unique_ptr<std::atomic<uint32_t>>,
+        static_cast<u32>(hccl::MemType::MEM_TYPE_RESERVED)> hybridNotifyValues_{};
+    uint64_t exchangeDataTotalSize_{0};
     std::vector<uint8_t> exchangeDataForSend_;
     std::vector<uint8_t> exchangeDataForRecv_;
 

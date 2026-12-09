@@ -20,8 +20,9 @@ namespace hcomm {
 
 // ========== RoCE 混合模式（Cross-Mode）常量定义 ==========
 constexpr uint32_t EXCHANGE_DATA_MAGIC = 0x48434C52; // "HCLR"
-constexpr uint16_t ROCE_CAPABILITY_VERSION = 1;
-constexpr uint16_t ROCE_MIN_SUPPORTED_VERSION = 1;
+constexpr uint16_t ROCE_CAPABILITY_VERSION = 2;
+constexpr uint16_t ROCE_MIN_SUPPORTED_VERSION = 2;
+constexpr uint8_t ROCE_CAPABILITY_HOST_DEVICE_HYBRID = 0x1U;
 constexpr uint32_t INVALID_DPU_NOTIFY_ID = 0xFFFFFFFF;
 
 // ========== 枚举类型定义 ==========
@@ -66,10 +67,10 @@ struct RoCECapability {
     // 反序列化（直接内存拷贝）
     bool Deserialize(const uint8_t* buffer, size_t len)
     {
-        if (len < sizeof(RoCECapability)) {
+        if (len != sizeof(RoCECapability)) {
             return false;
         }
-        if (memcpy_s(this, sizeof(RoCECapability), buffer, sizeof(RoCECapability)) < 0) {
+        if (memcpy_s(this, sizeof(RoCECapability), buffer, sizeof(RoCECapability)) != EOK) {
             return false;
         }
         return true;
@@ -82,7 +83,7 @@ struct RoCECapability {
             return false;
         }
         uint32_t magic;
-        if (memcpy_s(&magic, sizeof(magic), buffer, sizeof(magic)) < 0) {
+        if (memcpy_s(&magic, sizeof(magic), buffer, sizeof(magic)) != EOK) {
             return false;
         }
         return magic == EXCHANGE_DATA_MAGIC;
@@ -91,13 +92,13 @@ struct RoCECapability {
     // 校验字段有效性
     bool Validate() const
     {
-        if (magic != EXCHANGE_DATA_MAGIC) {
+        if (magic != EXCHANGE_DATA_MAGIC || version != ROCE_CAPABILITY_VERSION
+            || totalLength != sizeof(RoCECapability)) {
             return false;
         }
         if (version < ROCE_MIN_SUPPORTED_VERSION) {
             return false;
         }
-        // 校验枚举值范围
         if (nicDeploy >= NICDeployment::NIC_DEPLOYMENT_RESERVED) {
             return false;
         }
@@ -110,6 +111,12 @@ struct RoCECapability {
         return true;
     }
 
+    bool SupportsHybrid() const
+    {
+        return version == ROCE_CAPABILITY_VERSION && (reserved[0] & ROCE_CAPABILITY_HOST_DEVICE_HYBRID) != 0U
+               && syncMode == SyncMode::SYNC_MODE_WRITE_NOTIFY;
+    }
+
     // 初始化默认值
     void InitDefaults()
     {
@@ -119,8 +126,10 @@ struct RoCECapability {
         nodeType = 0;
         nicDeploy = NICDeployment::NIC_DEPLOYMENT_HOST;
         commStack = CommStackType::COMM_STACK_HOST_CPU_ROCE;
-        syncMode = SyncMode::SYNC_MODE_WRITE_IMM;
+        syncMode = SyncMode::SYNC_MODE_WRITE_NOTIFY;
+        padding = 0;
         (void)memset_s(reserved, sizeof(reserved), 0, sizeof(reserved));
+        reserved[0] = ROCE_CAPABILITY_HOST_DEVICE_HYBRID;
     }
 } __attribute__((packed));
 

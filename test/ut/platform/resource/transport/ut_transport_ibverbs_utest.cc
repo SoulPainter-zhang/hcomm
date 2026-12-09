@@ -21,6 +21,7 @@
 #endif
 
 #include "transport_device_ibverbs.h"
+#include "hybrid_roce_exchange.h"
 #include "mem_host_pub.h"
 #include "mem_device_pub.h"
 #include "sal.h"
@@ -196,4 +197,79 @@ TEST_F(TransportIbverbs_UT, test_TransportIbverb_Drain_will_return_SUCCESS)
     ret = ibverbs->Drain(stream);
     EXPECT_EQ(ret, HCCL_E_INTERNAL);
     GlobalMockObject::verify();
+}
+
+TEST_F(TransportIbverbs_UT, HybridConstructUsesPayloadAndCompletionMrsWithSharedCodec)
+{
+    RoceMemDetails payload{};
+    payload.addr = 0x10000U;
+    payload.size = 0x200000U;
+    payload.key = 123U;
+    RoceMemDetails completion{};
+    completion.addr = 0x40000U;
+    completion.size = hcomm::HYBRID_COMPLETION_SIZE;
+    completion.key = 124U;
+    machinePara.useRegisteredMemsForHybrid = true;
+    machinePara.hybridRegisteredMems = {completion, payload};
+    machinePara.isIndOp = true;
+    TransportIbverbs ibverbs(dispatcher, notifyPool, machinePara, timeout);
+    ibverbs.isHybridMode_ = true;
+    ibverbs.memMsg_[MemType::DATA_NOTIFY_MEM].addr = reinterpret_cast<void*>(0x2000U);
+    ibverbs.memMsg_[MemType::NOTIFY_SRC_MEM].addr = reinterpret_cast<void*>(0x3000U);
+    MOCKER_CPP(&TransportIbverbs::RegCustomUserMem).stubs().will(returnValue(HCCL_E_INTERNAL));
+
+    ASSERT_EQ(ibverbs.FillExchangeDataTotalSize(), HCCL_SUCCESS);
+    ASSERT_EQ(ibverbs.ConstructExchangeForSend(), HCCL_SUCCESS);
+    ASSERT_EQ(ibverbs.exchangeDataForSend_.size(), hcomm::HYBRID_EXCHANGE_BODY_SIZE);
+    ibverbs.exchangeDataForRecv_ = ibverbs.exchangeDataForSend_;
+    ASSERT_EQ(ibverbs.ParseReceivedExchangeData(), HCCL_SUCCESS);
+    ASSERT_EQ(ibverbs.remoteUserDeviceMemMsg_.size(), 2U);
+    for (size_t i = 0U; i < ibverbs.remoteUserDeviceMemMsg_.size(); ++i) {
+        const auto& actual = ibverbs.remoteUserDeviceMemMsg_[i];
+        const auto& expected = i == 0U ? payload : completion;
+        EXPECT_EQ(actual.addr, reinterpret_cast<void*>(expected.addr));
+        EXPECT_EQ(actual.len, expected.size);
+        EXPECT_EQ(actual.lkey, expected.key);
+        EXPECT_EQ(actual.mrRegFlag, 0);
+    }
+    EXPECT_TRUE(ibverbs.remoteUserHostMemMsg_.empty());
+    EXPECT_EQ(ibverbs.GetQpsPerConnection(), 1U);
+}
+
+TEST_F(TransportIbverbs_UT, HybridRejectsMissingOrExtraPayloadMrs)
+{
+    TransportIbverbs ibverbs(dispatcher, notifyPool, machinePara, timeout);
+    ibverbs.isHybridMode_ = true;
+    EXPECT_EQ(ibverbs.ConstructExchangeForSend(), HCCL_E_PARA);
+    machinePara.useRegisteredMemsForHybrid = true;
+    TransportIbverbs missing(dispatcher, notifyPool, machinePara, timeout);
+    missing.isHybridMode_ = true;
+    EXPECT_EQ(missing.ConstructExchangeForSend(), HCCL_E_PARA);
+    machinePara.hybridRegisteredMems.resize(1U);
+    TransportIbverbs single(dispatcher, notifyPool, machinePara, timeout);
+    single.isHybridMode_ = true;
+    EXPECT_EQ(single.ConstructExchangeForSend(), HCCL_E_PARA);
+    machinePara.hybridRegisteredMems.resize(3U);
+    TransportIbverbs extra(dispatcher, notifyPool, machinePara, timeout);
+    extra.isHybridMode_ = true;
+    EXPECT_EQ(extra.ConstructExchangeForSend(), HCCL_E_PARA);
+}
+
+TEST_F(TransportIbverbs_UT, NativePathDoesNotStartHybridCapabilityExchange)
+{
+    TransportIbverbs ibverbs(dispatcher, notifyPool, machinePara, timeout);
+    ibverbs.isHybridMode_ = true;
+    ibverbs.defaultSocket_ = nullptr;
+    EXPECT_EQ(ibverbs.ExchangeCapabilityHybrid(), HCCL_SUCCESS);
+    EXPECT_FALSE(ibverbs.isHybridMode_);
+    EXPECT_EQ(ibverbs.GetQpsPerConnection(), 1U);
+}
+
+TEST_F(TransportIbverbs_UT, HybridRejectsMultipleDataSocketsBeforeCreatingQps)
+{
+    machinePara.useRegisteredMemsForHybrid = true;
+    machinePara.sockets.resize(2U);
+    TransportIbverbs ibverbs(dispatcher, notifyPool, machinePara, timeout);
+    EXPECT_EQ(ibverbs.CreateSingleQp(NORMAL_QP_MODE), HCCL_E_NOT_SUPPORT);
+    EXPECT_TRUE(ibverbs.combineQpHandles_.empty());
 }

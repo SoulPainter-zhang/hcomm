@@ -115,7 +115,8 @@ HcclResult CpuRoceEndpoint::Init()
     }
 
     CHK_RET(CheckDevTypeSupport(
-        {DevType::DEV_TYPE_950, DevType::DEV_TYPE_960}, endpointDesc_.protocol, endpointDesc_.loc.locType));
+        {DevType::DEV_TYPE_910B, DevType::DEV_TYPE_950, DevType::DEV_TYPE_960}, endpointDesc_.protocol,
+        endpointDesc_.loc.locType));
 
     Hccl::IpAddress ipAddr{};
     CHK_RET(CommAddrToIpAddress(endpointDesc_.commAddr, ipAddr));

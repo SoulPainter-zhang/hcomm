@@ -10,6 +10,7 @@
 
 set(src_list
     host_cpu_roce_channel.cc
+    hybrid_roce_exchange.cc
     host_rdma_connection.cc
     host_cpu_urma_channel.cc
     dpu_notify/dpu_notify_manager.cc
@@ -23,3 +24,9 @@ if(TARGET hcomm_base_obj)
         ${CMAKE_CURRENT_SOURCE_DIR}
     )
 endif()
+
+foreach(target hccl_plf ccl_kernel_plf ccl_kernel_plf_a)
+    if(TARGET ${target})
+        target_sources(${target} PRIVATE hybrid_roce_exchange.cc)
+    endif()
+endforeach()

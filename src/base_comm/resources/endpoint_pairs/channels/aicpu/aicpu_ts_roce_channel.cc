@@ -263,6 +263,19 @@ HcclResult AicpuTsRoceChannel::EnsureDispatcherCtx(u32 devPhyId)
 
 HcclResult AicpuTsRoceChannel::ConfigureMachineParaForTransport()
 {
+    auto* localEpPtr = static_cast<Endpoint*>(endpointHandle_);
+    CHK_PTR_NULL(localEpPtr);
+    if (remoteEp_.loc.locType == ENDPOINT_LOC_TYPE_HOST) {
+        auto* mgr = dynamic_cast<AicpuTsRoceRegedMemMgr*>(localEpPtr->GetLocalRegMemMgr());
+        CHK_PTR_NULL(mgr);
+        CHK_RET(mgr->GatherLocalMemDetails(machinePara_.hybridRegisteredMems));
+        CHK_PRT_RET(
+            machinePara_.hybridRegisteredMems.size() != 2U,
+            HCCL_ERROR("[AicpuTsRoceChannel] Hybrid requires payload and 8-byte completion MRs, actual[%zu]",
+                machinePara_.hybridRegisteredMems.size()),
+            HCCL_E_PARA);
+        machinePara_.useRegisteredMemsForHybrid = true;
+    }
     machinePara_.machineType
         = isLocalIpClient_ ? hccl::MachineType::MACHINE_CLIENT_TYPE : hccl::MachineType::MACHINE_SERVER_TYPE;
     machinePara_.linkMode = hccl::LinkMode::LINK_DUPLEX_MODE;

@@ -26,6 +26,7 @@
 #include "transport_pub.h"
 #include "mem_device_pub.h"
 #include "aicpu_ts_roce_reged_mem_mgr.h"
+#include "host/hybrid_roce_exchange.h"
 
 #define private public
 #include "aicpu/aicpu_ts_roce_channel.h"
@@ -64,6 +65,45 @@ HcclResult StubHrtGetDeviceWriteZero(s32* deviceLogicId)
     if (deviceLogicId != nullptr) {
         *deviceLogicId = 0;
     }
+    return HCCL_SUCCESS;
+}
+
+std::vector<RoceMemDetails> MakeHybridMemPair()
+{
+    RoceMemDetails payload{};
+    payload.addr = 0x10000U;
+    payload.devAddr = payload.addr;
+    payload.size = 0x200000U;
+    payload.key = 123U;
+    RoceMemDetails completion{};
+    completion.addr = 0x40000U;
+    completion.devAddr = completion.addr;
+    completion.size = hcomm::HYBRID_COMPLETION_SIZE;
+    completion.key = 124U;
+    return {payload, completion};
+}
+
+HcclResult StubGatherHybridMemPair(AicpuTsRoceRegedMemMgr*, std::vector<RoceMemDetails>& localOut)
+{
+    localOut = MakeHybridMemPair();
+    return HCCL_SUCCESS;
+}
+
+HcclResult StubGatherThreeMems(AicpuTsRoceRegedMemMgr*, std::vector<RoceMemDetails>& localOut)
+{
+    localOut = MakeHybridMemPair();
+    RoceMemDetails extra = localOut[0];
+    extra.addr += 0x1000000U;
+    extra.devAddr = extra.addr;
+    extra.key++;
+    localOut.push_back(extra);
+    return HCCL_SUCCESS;
+}
+
+HcclResult StubGatherInvalidMemPair(AicpuTsRoceRegedMemMgr*, std::vector<RoceMemDetails>& localOut)
+{
+    localOut = MakeHybridMemPair();
+    localOut[1].size = 4U;
     return HCCL_SUCCESS;
 }
 
@@ -518,6 +558,8 @@ TEST_F(AicpuTsRoceChannelTest, Ut_ConfigureMachineParaForTransport_WhenMocksOk_R
     EXPECT_EQ(ch.machinePara_.localDeviceId, 2U);
     EXPECT_EQ(ch.machinePara_.remoteDeviceId, 3U);
     EXPECT_EQ(ch.machinePara_.deviceType, DevType::DEV_TYPE_910B);
+    EXPECT_FALSE(ch.machinePara_.useRegisteredMemsForHybrid);
+    EXPECT_TRUE(ch.machinePara_.hybridRegisteredMems.empty());
 }
 
 TEST_F(AicpuTsRoceChannelTest, Ut_Init_WhenBuildStepsMocked_Returns_SUCCESS)
@@ -815,4 +857,86 @@ TEST_F(AicpuTsRoceChannelTest, Ut_ConfigureMachineParaForTransport_WhenMixedDept
     ASSERT_EQ(ch.ConfigureMachineParaForTransport(), HCCL_SUCCESS);
     EXPECT_EQ(ch.machinePara_.queueDepthAttr.sqDepth, 256U);      // 用户值
     EXPECT_EQ(ch.machinePara_.queueDepthAttr.sendCqDepth, 2048U); // 默认值
+}
+
+TEST_F(AicpuTsRoceChannelTest, Ut_ConfigureMachineParaForTransport_HostPeerUsesHybridMemPair)
+{
+    DevType devType = DevType::DEV_TYPE_910B;
+    MOCKER(hrtGetDevice).stubs().with(mockcpp::any()).will(invoke(StubHrtGetDeviceWriteZero));
+    MOCKER(hrtGetDeviceType).stubs().with(outBound(devType)).will(returnValue(HCCL_SUCCESS));
+    auto mgr = std::make_shared<AicpuTsRoceRegedMemMgr>(nullptr, nullptr);
+    EndpointDesc local{};
+    local.loc.locType = ENDPOINT_LOC_TYPE_DEVICE;
+    StubEndpointWithRoceMemMgr endpoint(local, reinterpret_cast<void*>(0xfeedU), mgr);
+    MOCKER_CPP(&AicpuTsRoceRegedMemMgr::GatherLocalMemDetails)
+        .stubs()
+        .will(invoke(StubGatherHybridMemPair));
+
+    HcommChannelDesc desc{};
+    AicpuTsRoceChannel ch(reinterpret_cast<EndpointHandle>(&endpoint), desc);
+    ch.remoteEp_.loc.locType = ENDPOINT_LOC_TYPE_HOST;
+    ASSERT_EQ(ch.ConfigureMachineParaForTransport(), HCCL_SUCCESS);
+    EXPECT_TRUE(ch.machinePara_.useRegisteredMemsForHybrid);
+    const auto expected = MakeHybridMemPair();
+    ASSERT_EQ(ch.machinePara_.hybridRegisteredMems.size(), 2U);
+    for (size_t i = 0U; i < expected.size(); ++i) {
+        EXPECT_EQ(ch.machinePara_.hybridRegisteredMems[i].addr, expected[i].addr);
+        EXPECT_EQ(ch.machinePara_.hybridRegisteredMems[i].devAddr, expected[i].devAddr);
+        EXPECT_EQ(ch.machinePara_.hybridRegisteredMems[i].size, expected[i].size);
+        EXPECT_EQ(ch.machinePara_.hybridRegisteredMems[i].key, expected[i].key);
+    }
+}
+
+TEST_F(AicpuTsRoceChannelTest, Ut_ConfigureMachineParaForTransport_HostPeerRejectsMissingMemPair)
+{
+    DevType devType = DevType::DEV_TYPE_910B;
+    MOCKER(hrtGetDevice).stubs().with(mockcpp::any()).will(invoke(StubHrtGetDeviceWriteZero));
+    MOCKER(hrtGetDeviceType).stubs().with(outBound(devType)).will(returnValue(HCCL_SUCCESS));
+    auto mgr = std::make_shared<AicpuTsRoceRegedMemMgr>(nullptr, nullptr);
+    EndpointDesc local{};
+    StubEndpointWithRoceMemMgr endpoint(local, reinterpret_cast<void*>(0xfeedU), mgr);
+    MOCKER_CPP(&AicpuTsRoceRegedMemMgr::GatherLocalMemDetails)
+        .stubs()
+        .will(returnValue(HCCL_SUCCESS));
+
+    HcommChannelDesc desc{};
+    AicpuTsRoceChannel ch(reinterpret_cast<EndpointHandle>(&endpoint), desc);
+    ch.remoteEp_.loc.locType = ENDPOINT_LOC_TYPE_HOST;
+    EXPECT_EQ(ch.ConfigureMachineParaForTransport(), HCCL_E_PARA);
+}
+
+TEST_F(AicpuTsRoceChannelTest, Ut_ConfigureMachineParaForTransport_HostPeerRejectsExtraMem)
+{
+    DevType devType = DevType::DEV_TYPE_910B;
+    MOCKER(hrtGetDevice).stubs().with(mockcpp::any()).will(invoke(StubHrtGetDeviceWriteZero));
+    MOCKER(hrtGetDeviceType).stubs().with(outBound(devType)).will(returnValue(HCCL_SUCCESS));
+    auto mgr = std::make_shared<AicpuTsRoceRegedMemMgr>(nullptr, nullptr);
+    EndpointDesc local{};
+    StubEndpointWithRoceMemMgr endpoint(local, reinterpret_cast<void*>(0xfeedU), mgr);
+    MOCKER_CPP(&AicpuTsRoceRegedMemMgr::GatherLocalMemDetails)
+        .stubs()
+        .will(invoke(StubGatherThreeMems));
+
+    HcommChannelDesc desc{};
+    AicpuTsRoceChannel ch(reinterpret_cast<EndpointHandle>(&endpoint), desc);
+    ch.remoteEp_.loc.locType = ENDPOINT_LOC_TYPE_HOST;
+    EXPECT_EQ(ch.ConfigureMachineParaForTransport(), HCCL_E_PARA);
+}
+
+TEST_F(AicpuTsRoceChannelTest, Ut_ConfigureMachineParaForTransport_HostPeerRejectsInvalidPair)
+{
+    DevType devType = DevType::DEV_TYPE_910B;
+    MOCKER(hrtGetDevice).stubs().with(mockcpp::any()).will(invoke(StubHrtGetDeviceWriteZero));
+    MOCKER(hrtGetDeviceType).stubs().with(outBound(devType)).will(returnValue(HCCL_SUCCESS));
+    auto mgr = std::make_shared<AicpuTsRoceRegedMemMgr>(nullptr, nullptr);
+    EndpointDesc local{};
+    StubEndpointWithRoceMemMgr endpoint(local, reinterpret_cast<void*>(0xfeedU), mgr);
+    MOCKER_CPP(&AicpuTsRoceRegedMemMgr::GatherLocalMemDetails)
+        .stubs()
+        .will(invoke(StubGatherInvalidMemPair));
+
+    HcommChannelDesc desc{};
+    AicpuTsRoceChannel ch(reinterpret_cast<EndpointHandle>(&endpoint), desc);
+    ch.remoteEp_.loc.locType = ENDPOINT_LOC_TYPE_HOST;
+    EXPECT_EQ(ch.ConfigureMachineParaForTransport(), HCCL_E_PARA);
 }
