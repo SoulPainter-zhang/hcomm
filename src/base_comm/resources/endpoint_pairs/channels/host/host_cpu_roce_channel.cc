@@ -1554,7 +1554,7 @@ HcclResult HostCpuRoceChannel::ExchangeCapability()
     CHK_PRT_RET(!remoteCap_.SupportsHybrid()
             || remoteCap_.commStack != CommStackType::COMM_STACK_TRANSPORT_IBVERBS
             || remoteCap_.nicDeploy != NICDeployment::NIC_DEPLOYMENT_DEVICE,
-        HCCL_ERROR("[HostCpuRoceChannel::%s] peer lacks Host/Device Hybrid v2 support", __func__), HCCL_E_NOT_SUPPORT);
+        HCCL_ERROR("[HostCpuRoceChannel::%s] peer lacks Host/Device Hybrid support", __func__), HCCL_E_NOT_SUPPORT);
     CHK_PRT_RET(connections_.size() != 1U,
         HCCL_ERROR("[HostCpuRoceChannel::%s] Hybrid requires exactly one QP, actual[%zu]", __func__,
             connections_.size()),

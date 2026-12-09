@@ -2405,6 +2405,43 @@ TEST(HybridRoceExchangeTest, RoundTripPreservesNotifyAndMemoryPair)
     EXPECT_EQ(remoteCompletion.mrRegFlag, 0);
 }
 
+TEST(HybridRoceExchangeTest, FixedMemWireLayoutAndRejectsReservedBits)
+{
+    std::vector<uint8_t> bytes;
+    ASSERT_EQ(BuildValidHybridExchange(bytes), HCCL_SUCCESS);
+    EXPECT_EQ(HYBRID_EXCHANGE_VERSION, 3U);
+    EXPECT_EQ(HYBRID_MEM_WIRE_SIZE, 48U);
+    EXPECT_EQ(HYBRID_EXCHANGE_BODY_SIZE, 201U);
+    const size_t payloadOffset = sizeof(uint32_t) + 2U * HYBRID_MEM_WIRE_SIZE + sizeof(uint8_t) + sizeof(uint32_t);
+    uint64_t address = 0U;
+    uint64_t length = 0U;
+    uint32_t memType = 0U;
+    uint32_t rkey = 0U;
+    uint32_t lkey = 0U;
+    uint32_t reserved = UINT32_MAX;
+    ASSERT_EQ(memcpy_s(&address, sizeof(address), bytes.data() + payloadOffset, sizeof(address)), EOK);
+    ASSERT_EQ(memcpy_s(&length, sizeof(length), bytes.data() + payloadOffset + 8U, sizeof(length)), EOK);
+    ASSERT_EQ(memcpy_s(&memType, sizeof(memType), bytes.data() + payloadOffset + 16U, sizeof(memType)), EOK);
+    ASSERT_EQ(memcpy_s(&rkey, sizeof(rkey), bytes.data() + payloadOffset + 32U, sizeof(rkey)), EOK);
+    ASSERT_EQ(memcpy_s(&lkey, sizeof(lkey), bytes.data() + payloadOffset + 36U, sizeof(lkey)), EOK);
+    ASSERT_EQ(memcpy_s(&reserved, sizeof(reserved), bytes.data() + payloadOffset + 44U, sizeof(reserved)), EOK);
+    EXPECT_EQ(address, MakeHybridPayload().addr);
+    EXPECT_EQ(length, MakeHybridPayload().size);
+    EXPECT_EQ(memType, static_cast<uint32_t>(hccl::USER_INPUT_MEM));
+    EXPECT_EQ(rkey, MakeHybridPayload().key);
+    EXPECT_EQ(lkey, MakeHybridPayload().key);
+    EXPECT_EQ(reserved, 0U);
+
+    reserved = 1U;
+    ASSERT_EQ(memcpy_s(bytes.data() + payloadOffset + 44U, sizeof(reserved), &reserved, sizeof(reserved)), EOK);
+    hccl::MemMsg a{};
+    hccl::MemMsg b{};
+    hccl::MemMsg payload{};
+    hccl::MemMsg completion{};
+    uint8_t atomicWrite = 0U;
+    EXPECT_EQ(ParseHybridExchange(bytes.data(), bytes.size(), a, b, atomicWrite, payload, completion), HCCL_E_PARA);
+}
+
 TEST(HybridRoceExchangeTest, RejectsShortAndTrailingBodies)
 {
     hccl::MemMsg dataNotify{};
@@ -2450,7 +2487,7 @@ TEST(HybridRoceExchangeTest, RejectsUnsupportedMrCount)
     notifySrc.addr = reinterpret_cast<void*>(0x4000U);
     std::vector<uint8_t> bytes;
     ASSERT_EQ(BuildValidHybridExchange(bytes), HCCL_SUCCESS);
-    const size_t countOffset = sizeof(uint32_t) + 2U * sizeof(hccl::MemMsg) + sizeof(uint8_t);
+    const size_t countOffset = sizeof(uint32_t) + 2U * HYBRID_MEM_WIRE_SIZE + sizeof(uint8_t);
     const uint32_t invalidCount = 0U;
     ASSERT_EQ(memcpy_s(bytes.data() + countOffset, sizeof(invalidCount), &invalidCount, sizeof(invalidCount)), EOK);
     hccl::MemMsg a{};
@@ -2525,7 +2562,7 @@ TEST(HybridRoceExchangeTest, RejectsInvalidQpAndAtomicMode)
         MakeHybridPayload(), MakeHybridCompletion(), bytes), HCCL_E_NOT_SUPPORT);
 
     ASSERT_EQ(BuildValidHybridExchange(bytes), HCCL_SUCCESS);
-    const size_t atomicOffset = sizeof(uint32_t) + 2U * sizeof(hccl::MemMsg);
+    const size_t atomicOffset = sizeof(uint32_t) + 2U * HYBRID_MEM_WIRE_SIZE;
     bytes[atomicOffset] = 1U;
     hccl::MemMsg a{};
     hccl::MemMsg b{};

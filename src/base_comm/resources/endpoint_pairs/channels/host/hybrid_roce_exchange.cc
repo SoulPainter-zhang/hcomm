@@ -10,6 +10,7 @@
 
 #include "hybrid_roce_exchange.h"
 
+#include <limits>
 #include <securec.h>
 
 namespace hcomm {
@@ -30,6 +31,64 @@ HcclResult Consume(const uint8_t*& cursor, size_t& remaining, T& value)
     CHK_SAFETY_FUNC_RET(memcpy_s(&value, sizeof(T), cursor, sizeof(T)));
     cursor += sizeof(T);
     remaining -= sizeof(T);
+    return HCCL_SUCCESS;
+}
+
+HcclResult AppendMemMsg(const hccl::MemMsg& mem, std::vector<uint8_t>& out)
+{
+    const size_t oldSize = out.size();
+    const uint64_t addr = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(mem.addr));
+    const uint32_t memType = static_cast<uint32_t>(mem.memType);
+    const int32_t mrRegFlag = static_cast<int32_t>(mem.mrRegFlag);
+    constexpr uint32_t reserved = 0U;
+    CHK_RET(Append(addr, out));
+    CHK_RET(Append(static_cast<uint64_t>(mem.len), out));
+    CHK_RET(Append(memType, out));
+    CHK_RET(Append(mrRegFlag, out));
+    CHK_RET(Append(static_cast<uint64_t>(mem.offset), out));
+    CHK_RET(Append(static_cast<uint32_t>(mem.rkey), out));
+    CHK_RET(Append(static_cast<uint32_t>(mem.lkey), out));
+    CHK_RET(Append(static_cast<uint32_t>(mem.notifyId), out));
+    CHK_RET(Append(reserved, out));
+    CHK_PRT_RET(out.size() - oldSize != HYBRID_MEM_WIRE_SIZE,
+        HCCL_ERROR("[HybridExchange] memory descriptor size mismatch"), HCCL_E_INTERNAL);
+    return HCCL_SUCCESS;
+}
+
+HcclResult ConsumeMemMsg(const uint8_t*& cursor, size_t& remaining, hccl::MemMsg& mem)
+{
+    uint64_t addr = 0U;
+    uint64_t len = 0U;
+    uint32_t memType = 0U;
+    int32_t mrRegFlag = 0;
+    uint64_t offset = 0U;
+    uint32_t rkey = 0U;
+    uint32_t lkey = 0U;
+    uint32_t notifyId = 0U;
+    uint32_t reserved = 0U;
+    CHK_RET(Consume(cursor, remaining, addr));
+    CHK_RET(Consume(cursor, remaining, len));
+    CHK_RET(Consume(cursor, remaining, memType));
+    CHK_RET(Consume(cursor, remaining, mrRegFlag));
+    CHK_RET(Consume(cursor, remaining, offset));
+    CHK_RET(Consume(cursor, remaining, rkey));
+    CHK_RET(Consume(cursor, remaining, lkey));
+    CHK_RET(Consume(cursor, remaining, notifyId));
+    CHK_RET(Consume(cursor, remaining, reserved));
+    CHK_PRT_RET(reserved != 0U, HCCL_ERROR("[HybridExchange] nonzero reserved memory descriptor bits"),
+        HCCL_E_PARA);
+    CHK_PRT_RET(addr > std::numeric_limits<uintptr_t>::max(),
+        HCCL_ERROR("[HybridExchange] memory address cannot fit in uintptr_t"), HCCL_E_PARA);
+    hccl::MemMsg newMem{};
+    newMem.addr = reinterpret_cast<void*>(static_cast<uintptr_t>(addr));
+    newMem.len = len;
+    newMem.memType = static_cast<hccl::MemType>(memType);
+    newMem.mrRegFlag = mrRegFlag;
+    newMem.offset = offset;
+    newMem.rkey = rkey;
+    newMem.lkey = lkey;
+    newMem.notifyId = notifyId;
+    mem = newMem;
     return HCCL_SUCCESS;
 }
 
@@ -113,14 +172,14 @@ HcclResult BuildHybridExchange(
     out.clear();
     out.reserve(HYBRID_EXCHANGE_BODY_SIZE);
     CHK_RET(Append(qpNum, out));
-    CHK_RET(Append(dataNotify, out));
-    CHK_RET(Append(notifySrc, out));
+    CHK_RET(AppendMemMsg(dataNotify, out));
+    CHK_RET(AppendMemMsg(notifySrc, out));
     CHK_RET(Append(atomicWrite, out));
     constexpr uint32_t deviceMemCount = 2U;
     constexpr uint32_t hostMemCount = 0U;
     CHK_RET(Append(deviceMemCount, out));
-    CHK_RET(Append(classifiedPayload, out));
-    CHK_RET(Append(classifiedCompletion, out));
+    CHK_RET(AppendMemMsg(classifiedPayload, out));
+    CHK_RET(AppendMemMsg(classifiedCompletion, out));
     CHK_RET(Append(hostMemCount, out));
     CHK_PRT_RET(out.size() != HYBRID_EXCHANGE_BODY_SIZE, HCCL_ERROR("[HybridExchange] size mismatch"), HCCL_E_INTERNAL);
     return HCCL_SUCCESS;
@@ -145,14 +204,14 @@ HcclResult ParseHybridExchange(
     uint8_t newAtomicWrite = 0U;
     CHK_RET(Consume(cursor, remaining, qpNum));
     CHK_PRT_RET(qpNum != 1U, HCCL_ERROR("[HybridExchange] unsupported qpNum[%u]", qpNum), HCCL_E_NOT_SUPPORT);
-    CHK_RET(Consume(cursor, remaining, newDataNotify));
-    CHK_RET(Consume(cursor, remaining, newNotifySrc));
+    CHK_RET(ConsumeMemMsg(cursor, remaining, newDataNotify));
+    CHK_RET(ConsumeMemMsg(cursor, remaining, newNotifySrc));
     CHK_RET(Consume(cursor, remaining, newAtomicWrite));
     CHK_RET(Consume(cursor, remaining, deviceMemCount));
     CHK_PRT_RET(deviceMemCount != 2U, HCCL_ERROR("[HybridExchange] device MR count[%u] != 2", deviceMemCount),
         HCCL_E_PARA);
-    CHK_RET(Consume(cursor, remaining, first));
-    CHK_RET(Consume(cursor, remaining, second));
+    CHK_RET(ConsumeMemMsg(cursor, remaining, first));
+    CHK_RET(ConsumeMemMsg(cursor, remaining, second));
     CHK_RET(Consume(cursor, remaining, hostMemCount));
     CHK_PRT_RET(remaining != 0U || hostMemCount != 0U, HCCL_ERROR("[HybridExchange] invalid trailing data"),
         HCCL_E_PARA);
