@@ -9,6 +9,7 @@
  */
 
 #include "cast_utils.h"
+#include <cerrno>
 #include "host_cpu_roce_channel.h"
 #include "hybrid_roce_exchange.h"
 #include "endpoint.h"
@@ -57,21 +58,16 @@ HostCpuRoceChannel::~HostCpuRoceChannel()
 {
     HcclResult ret;
 
-    if (isHybridMode_) {
-        for (uint32_t i = 0; i < hccl::MEM_TYPE_RESERVED; i++) {
-            if (localMemMsg_[i].addr != nullptr && localMemMsg_[i].mrRegFlag == 1 && !connections_.empty()
-                && connections_[0] != nullptr) {
-                auto qpInfo = connections_[0]->GetQpInfo();
-                struct MrInfoT mrInfo = {};
-                mrInfo.addr = localMemMsg_[i].addr;
-                ret = HrtRaMrDereg(qpInfo.qpHandle, &mrInfo);
-                if (ret != HCCL_SUCCESS) {
-                    HCCL_ERROR("[~HostCpuRoceChannel] Dereg mem, ret=%d, type=%d, addr:%p", ret, i, mrInfo.addr);
-                }
+    for (uint32_t i = 0; i < hccl::MEM_TYPE_RESERVED; i++) {
+        if (hybridNotifyMrs_[i] != nullptr) {
+            const int deregRet = IbvDeregMr(hybridNotifyMrs_[i]);
+            if (deregRet != 0) {
+                HCCL_ERROR("[~HostCpuRoceChannel] ibv_dereg_mr failed, ret=%d, type=%u", deregRet, i);
             }
-            localMemMsg_[i] = {};
-            hybridNotifyValues_[i].reset();
+            hybridNotifyMrs_[i] = nullptr;
         }
+        localMemMsg_[i] = {};
+        hybridNotifyValues_[i].reset();
     }
 
     ret = DpuNotifyManager::GetInstance().FreeNotifyIds(notifyNum_, localDpuNotifyIds_);
@@ -1475,28 +1471,37 @@ HcclResult HostCpuRoceChannel::Clean() { return HCCL_SUCCESS; }
 
 HcclResult HostCpuRoceChannel::Resume() { return HCCL_SUCCESS; }
 
-constexpr u32 DEFAULT_LOCAL_NOTIFY_ACCESS = 7;
+constexpr u32 DEFAULT_LOCAL_NOTIFY_ACCESS
+    = IBV_ACCESS_LOCAL_WRITE | IBV_ACCESS_REMOTE_WRITE | IBV_ACCESS_REMOTE_READ;
 constexpr u32 DEFAULT_LOCAL_NOTIFY_SIZE = 4;
 HcclResult HostCpuRoceChannel::CreateNotifyHybird(hccl::MemType notifyType, uint32_t notifyId)
 {
+    const uint32_t type = static_cast<uint32_t>(notifyType);
+    CHK_PRT_RET(type >= static_cast<uint32_t>(hccl::MEM_TYPE_RESERVED),
+        HCCL_ERROR("[HostCpuRoceChannel::CreateNotifyHybird] invalid notify type=%u", type), HCCL_E_PARA);
+    CHK_PRT_RET(hybridNotifyMrs_[type] != nullptr || hybridNotifyValues_[type] != nullptr,
+        HCCL_ERROR("[HostCpuRoceChannel::CreateNotifyHybird] notify type=%u already exists", type), HCCL_E_PARA);
     localNotifyAccess_ = DEFAULT_LOCAL_NOTIFY_ACCESS;
     localNotifySize_ = DEFAULT_LOCAL_NOTIFY_SIZE;
+    CHK_PRT_RET(connections_.size() != 1U || connections_[0] == nullptr,
+        HCCL_ERROR("[HostCpuRoceChannel::CreateNotifyHybird] exactly one valid connection is required"),
+        HCCL_E_INTERNAL);
+    const auto qpInfo = connections_[0]->GetQpInfo();
+    CHK_PRT_RET(qpInfo.qp == nullptr || qpInfo.qp->pd == nullptr,
+        HCCL_ERROR("[HostCpuRoceChannel::CreateNotifyHybird] QP or PD is null"), HCCL_E_INTERNAL);
 
     std::unique_ptr<std::atomic<uint32_t>> notifyValue(new (std::nothrow) std::atomic<uint32_t>(0U));
     CHK_PTR_NULL(notifyValue);
+    errno = 0;
+    ibv_mr* mr = IbvRegMr(qpInfo.qp->pd, notifyValue.get(), localNotifySize_, localNotifyAccess_);
+    CHK_PRT_RET(mr == nullptr,
+        HCCL_ERROR("[HostCpuRoceChannel::CreateNotifyHybird] ibv_reg_mr failed, errno=%d, size=%u", errno,
+            localNotifySize_),
+        HCCL_E_MEMORY);
 
-    struct MrInfoT mrInfo = {};
-    mrInfo.addr = notifyValue.get();
-    mrInfo.size = localNotifySize_;
-    mrInfo.access = localNotifyAccess_;
-    auto qpInfo = connections_[0]->GetQpInfo();
-    if (HrtRaMrReg(qpInfo.qpHandle, &mrInfo) != HCCL_SUCCESS) {
-        HCCL_ERROR("[HostCpuRoceChannel::CreateNotifyHybird] MrReg failed");
-        return HCCL_E_MEMORY;
-    }
-
+    hybridNotifyMrs_[notifyType] = mr;
     localMemMsg_[notifyType].addr = notifyValue.get();
-    localMemMsg_[notifyType].lkey = mrInfo.lkey;
+    localMemMsg_[notifyType].lkey = mr->lkey;
     localMemMsg_[notifyType].memType = notifyType;
     localMemMsg_[notifyType].len = localNotifySize_;
     localMemMsg_[notifyType].notifyId = notifyId;
@@ -1520,6 +1525,10 @@ HcclResult HostCpuRoceChannel::CreateNotifyValueBufferHybird()
 HcclResult
 HostCpuRoceChannel::CreateNotifyBufferHybird(hccl::MemType notifyType, uint32_t notifyId, u8*& data, u64& size)
 {
+    CHK_PTR_NULL(data);
+    CHK_PRT_RET(size < sizeof(hccl::MemMsg),
+        HCCL_ERROR("[HostCpuRoceChannel::CreateNotifyBufferHybird] insufficient buffer, size=%llu", size),
+        HCCL_E_PARA);
     if (CreateNotifyHybird(notifyType, notifyId) != HCCL_SUCCESS) {
         HCCL_ERROR("[HostCpuRoceChannel::CreateNotifyBufferHybird]Create host notify buffer fail, type=%d", notifyType);
         return HCCL_E_MEMORY;
@@ -1565,18 +1574,36 @@ HcclResult HostCpuRoceChannel::ExchangeCapability()
 
 HcclResult HostCpuRoceChannel::RegisterUserMemHybird()
 {
+    constexpr const char* COMPLETION_TAG = "_hixl_builtin_host_trans_flag";
     CHK_PRT_RET(localRmaBuffers_.size() != 2U,
         HCCL_ERROR("[HostCpuRoceChannel::%s] exactly payload and completion MRs are required", __func__), HCCL_E_PARA);
-    std::array<hccl::MemMsg, 2U> mems{};
-    for (size_t i = 0U; i < localRmaBuffers_.size(); ++i) {
-        const auto* buffer = localRmaBuffers_[i];
+    Hccl::LocalRdmaRmaBuffer* payload = nullptr;
+    Hccl::LocalRdmaRmaBuffer* completion = nullptr;
+    for (auto* buffer : localRmaBuffers_) {
         CHK_PTR_NULL(buffer);
-        mems[i].addr = ReinterpretAs<void*>(buffer->GetAddr());
-        mems[i].lkey = buffer->GetLkey();
+        const Hccl::Buffer* desc = buffer->GetBuf();
+        CHK_PTR_NULL(desc);
+        if (desc->GetMemInfo() != COMPLETION_TAG) {
+            CHK_PRT_RET(payload != nullptr,
+                HCCL_ERROR("[HostCpuRoceChannel::%s] multiple payload MRs found", __func__), HCCL_E_PARA);
+            payload = buffer;
+            continue;
+        }
+        CHK_PRT_RET(completion != nullptr,
+            HCCL_ERROR("[HostCpuRoceChannel::%s] multiple completion MRs found", __func__), HCCL_E_PARA);
+        completion = buffer;
+    }
+    CHK_PRT_RET(payload == nullptr || completion == nullptr || completion->GetSize() < HYBRID_COMPLETION_SIZE,
+        HCCL_ERROR("[HostCpuRoceChannel::%s] valid payload and tagged completion MRs are required", __func__),
+        HCCL_E_PARA);
+    std::array<hccl::MemMsg, 2U> mems{};
+    const std::array<Hccl::LocalRdmaRmaBuffer*, 2U> buffers{payload, completion};
+    for (size_t i = 0U; i < buffers.size(); ++i) {
+        mems[i].addr = ReinterpretAs<void*>(buffers[i]->GetAddr());
+        mems[i].lkey = buffers[i]->GetLkey();
         mems[i].memType = i == 0U ? hccl::USER_INPUT_MEM : hccl::USER_OUTPUT_MEM;
-        mems[i].len = buffer->GetSize();
+        mems[i].len = i == 0U ? buffers[i]->GetSize() : HYBRID_COMPLETION_SIZE;
         mems[i].notifyId = INVALID_DPU_NOTIFY_ID;
-        mems[i].mrRegFlag = 0;
     }
     return ClassifyHybridMemoryPair(mems[0], mems[1], localMemMsg_[hccl::USER_INPUT_MEM],
         localMemMsg_[hccl::USER_OUTPUT_MEM]);

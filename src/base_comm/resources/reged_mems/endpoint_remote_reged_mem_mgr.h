@@ -26,6 +26,7 @@
 #include "buffer_key.h"
 #include "remote_rma_buffer.h"
 #include "exchange_rdma_buffer_dto.h"
+#include "roce_mem_desc_codec.h"
 #include "exchange_ub_buffer_dto.h"
 
 namespace hcomm {
@@ -59,6 +60,29 @@ public:
     ~EndpointRemoteRegedMemMgr() override = default;
 
     HcclResult MemoryImport(const void* memDesc, uint32_t descLen, HcommMem* outMem) override
+    {
+        HcclResult ret = HCCL_SUCCESS;
+        EXCEPTION_CATCH(ret = MemoryImportImpl(memDesc, descLen, outMem), {
+            if (outMem != nullptr) {
+                *outMem = HcommMem{COMM_MEM_TYPE_INVALID, nullptr, 0};
+            }
+            return HCCL_E_INTERNAL;
+        });
+        if (ret != HCCL_SUCCESS && outMem != nullptr) {
+            *outMem = HcommMem{COMM_MEM_TYPE_INVALID, nullptr, 0};
+        }
+        return ret;
+    }
+
+    HcclResult MemoryUnimport(const void* memDesc, uint32_t descLen) override
+    {
+        HcclResult ret = HCCL_SUCCESS;
+        EXCEPTION_CATCH(ret = MemoryUnimportImpl(memDesc, descLen), return HCCL_E_INTERNAL);
+        return ret;
+    }
+
+private:
+    HcclResult MemoryImportImpl(const void* memDesc, uint32_t descLen, HcommMem* outMem)
     {
         HCCL_INFO("[%s] Begin", __func__);
         CHK_PTR_NULL(outMem);
@@ -141,7 +165,7 @@ public:
         return HCCL_SUCCESS;
     }
 
-    HcclResult MemoryUnimport(const void* memDesc, uint32_t descLen) override
+    HcclResult MemoryUnimportImpl(const void* memDesc, uint32_t descLen)
     {
         HCCL_INFO("[%s] Begin", __func__);
         CHK_PTR_NULL(memDesc);
@@ -217,16 +241,25 @@ private:
 };
 
 // ---- RoCE 族适配：memDesc 解析 + 远端缓冲构造 ----
-inline HcclResult ParseRoceMemDesc(
+inline HcclResult ParseRoceMemDescImpl(
     const void* memDesc, uint32_t descLen, RemoteMemOwnerKey& ownerKey, hccl::BufferKey<uintptr_t, u64>& bufferKey,
     CommMemType&, std::shared_ptr<Hccl::Serializable>& dto)
 {
-    // RoCE 历史 memDesc 不携带内存类型，不返回 memType，保持修改前的行为。
     auto roceDto = std::make_shared<Hccl::ExchangeRdmaBufferDto>();
-    CHK_RET(ParseMemDesc(memDesc, descLen, ownerKey.desc, ownerKey.pid, *roceDto));
+    CHK_RET(ParseHostRoceMemDesc(memDesc, descLen, ownerKey.desc, ownerKey.pid, *roceDto));
     bufferKey = hccl::BufferKey<uintptr_t, u64>(static_cast<uintptr_t>(roceDto->addr), roceDto->size);
     dto = std::move(roceDto);
     return HCCL_SUCCESS;
+}
+
+inline HcclResult ParseRoceMemDesc(
+    const void* memDesc, uint32_t descLen, RemoteMemOwnerKey& ownerKey, hccl::BufferKey<uintptr_t, u64>& bufferKey,
+    CommMemType& memType, std::shared_ptr<Hccl::Serializable>& dto)
+{
+    HcclResult ret = HCCL_SUCCESS;
+    EXCEPTION_CATCH(ret = ParseRoceMemDescImpl(memDesc, descLen, ownerKey, bufferKey, memType, dto),
+        HCCL_ERROR("[EndpointRemoteRegedMemMgr] failed to parse RoCE descriptor"); return HCCL_E_INTERNAL);
+    return ret;
 }
 
 inline std::shared_ptr<Hccl::RemoteRmaBuffer>

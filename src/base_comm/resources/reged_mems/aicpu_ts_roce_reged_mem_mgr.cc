@@ -10,6 +10,7 @@
 
 #include "cast_utils.h"
 #include "aicpu_ts_roce_reged_mem_mgr.h"
+#include "roce_mem_desc_codec.h"
 #include <algorithm>
 #include <mutex>
 #include <unordered_map>
@@ -258,27 +259,25 @@ HcclResult AicpuTsRoceRegedMemMgr::MemoryExport(
 HcclResult AicpuTsRoceRegedMemMgr::GetParamsFromMemDesc(
     const void* memDesc, uint32_t descLen, EndpointDesc& endpointDesc, std::string& rdmaBlob) const
 {
-    CHK_PTR_NULL(memDesc);
-    if (descLen < sizeof(EndpointDesc)) {
-        HCCL_ERROR("[AicpuTsRoceRegedMemMgr][GetParamsFromMemDesc] descLen[%u] too small", descLen);
-        return HCCL_E_PARA;
-    }
-    if (descLen > MAX_MEM_DESC_LEN) {
-        HCCL_ERROR(
-            "[AicpuTsRoceRegedMemMgr][GetParamsFromMemDesc] descLen[%u] exceeds limit[%u]", descLen, MAX_MEM_DESC_LEN);
-        return HCCL_E_PARA;
-    }
-    const auto* base = static_cast<const char*>(memDesc);
-    if (memcpy_s(&endpointDesc, sizeof(EndpointDesc), base + descLen - sizeof(EndpointDesc), sizeof(EndpointDesc))
-        != EOK) {
-        HCCL_ERROR("[AicpuTsRoceRegedMemMgr][GetParamsFromMemDesc] endpointDesc copy failed");
-        return HCCL_E_INTERNAL;
-    }
-    rdmaBlob.assign(base, base + descLen - sizeof(EndpointDesc));
-    return HCCL_SUCCESS;
+    return ParseDeviceRoceMemDesc(memDesc, descLen, endpointDesc, rdmaBlob);
 }
 
 HcclResult AicpuTsRoceRegedMemMgr::MemoryImport(const void* memDesc, uint32_t descLen, HcommMem* outMem)
+{
+    HcclResult ret = HCCL_SUCCESS;
+    EXCEPTION_CATCH(ret = MemoryImportImpl(memDesc, descLen, outMem), {
+        if (outMem != nullptr) {
+            *outMem = HcommMem{COMM_MEM_TYPE_INVALID, nullptr, 0};
+        }
+        return HCCL_E_INTERNAL;
+    });
+    if (ret != HCCL_SUCCESS && outMem != nullptr) {
+        *outMem = HcommMem{COMM_MEM_TYPE_INVALID, nullptr, 0};
+    }
+    return ret;
+}
+
+HcclResult AicpuTsRoceRegedMemMgr::MemoryImportImpl(const void* memDesc, uint32_t descLen, HcommMem* outMem)
 {
     HCCL_INFO("[%s] Begin", __FUNCTION__);
     CHK_PTR_NULL(memDesc);
@@ -319,6 +318,13 @@ HcclResult AicpuTsRoceRegedMemMgr::MemoryImport(const void* memDesc, uint32_t de
 }
 
 HcclResult AicpuTsRoceRegedMemMgr::MemoryUnimport(const void* memDesc, uint32_t descLen)
+{
+    HcclResult ret = HCCL_SUCCESS;
+    EXCEPTION_CATCH(ret = MemoryUnimportImpl(memDesc, descLen), return HCCL_E_INTERNAL);
+    return ret;
+}
+
+HcclResult AicpuTsRoceRegedMemMgr::MemoryUnimportImpl(const void* memDesc, uint32_t descLen)
 {
     HCCL_INFO("[%s] Begin", __FUNCTION__);
     CHK_PTR_NULL(memDesc);

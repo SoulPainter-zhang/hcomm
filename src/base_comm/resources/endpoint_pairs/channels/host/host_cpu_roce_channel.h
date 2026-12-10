@@ -139,6 +139,8 @@ private:
 
     // Wrapper for stub
     int IbvPollCq(ibv_cq* sendCq, uint32_t numEntries, ibv_wc* wc) const { return ibv_poll_cq(sendCq, numEntries, wc); }
+    ibv_mr* IbvRegMr(ibv_pd* pd, void* addr, size_t length, int access) { return ibv_reg_mr(pd, addr, length, access); }
+    int IbvDeregMr(ibv_mr* mr) { return ibv_dereg_mr(mr); }
 
     // 入参
     EndpointHandle endpointHandle_;
@@ -203,6 +205,7 @@ private:
     std::array<hccl::MemMsg, static_cast<u32>(hccl::MemType::MEM_TYPE_RESERVED)> remoteMemMsg_{};
     std::array<std::unique_ptr<std::atomic<uint32_t>>,
         static_cast<u32>(hccl::MemType::MEM_TYPE_RESERVED)> hybridNotifyValues_{};
+    std::array<ibv_mr*, static_cast<u32>(hccl::MemType::MEM_TYPE_RESERVED)> hybridNotifyMrs_{};
     uint64_t exchangeDataTotalSize_{0};
     std::vector<uint8_t> exchangeDataForSend_;
     std::vector<uint8_t> exchangeDataForRecv_;

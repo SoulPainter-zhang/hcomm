@@ -20,6 +20,7 @@
 #define private public
 #include "aicpu_ts_roce_reged_mem_mgr.h"
 #undef private
+#include "roce_mem_desc_codec.h"
 
 using namespace hcomm;
 
@@ -88,8 +89,11 @@ TEST_F(AicpuTsRoceRegedMemMgrTest, Ut_MemoryImport_When_DescTooShort_Returns_E_P
 {
     AicpuTsRoceRegedMemMgr mgr(nullptr, nullptr);
     char buf[4] = {};
-    HcommMem out{};
+    HcommMem out{COMM_MEM_TYPE_HOST, reinterpret_cast<void*>(0x1), 1U};
     EXPECT_EQ(mgr.MemoryImport(buf, sizeof(buf), &out), HCCL_E_PARA);
+    EXPECT_EQ(out.type, COMM_MEM_TYPE_INVALID);
+    EXPECT_EQ(out.addr, nullptr);
+    EXPECT_EQ(out.size, 0U);
 }
 
 TEST_F(AicpuTsRoceRegedMemMgrTest, Ut_MemoryImport_When_OutMemNull_Returns_E_PTR)
@@ -165,6 +169,94 @@ TEST_F(AicpuTsRoceRegedMemMgrTest, Ut_GetParamsFromMemDesc_WhenValid_Returns_SUC
     ASSERT_EQ(mgr.GetParamsFromMemDesc(buf.data(), static_cast<uint32_t>(buf.size()), outEp, outRdma), HCCL_SUCCESS);
     EXPECT_EQ(outRdma, rdmaBlob);
     EXPECT_EQ(std::memcmp(&outEp, &ep, sizeof(EndpointDesc)), 0);
+}
+
+TEST_F(AicpuTsRoceRegedMemMgrTest, Ut_HostRoceMemDesc_Expect_ConvertToCanonicalLegacyBlob)
+{
+    AicpuTsRoceRegedMemMgr mgr(nullptr, nullptr);
+    EndpointDesc ep{};
+    ep.protocol = COMM_PROTOCOL_ROCE;
+    ep.loc.locType = ENDPOINT_LOC_TYPE_HOST;
+    Hccl::ExchangeRdmaBufferDto dto(0x8000, 0x100, 42U, "payload");
+    Hccl::BinaryStream stream;
+    dto.Serialize(stream);
+    std::vector<char> desc;
+    stream.Dump(desc);
+    desc.resize(desc.size() + sizeof(EndpointDesc) + sizeof(uint64_t));
+    ASSERT_EQ(memcpy_s(desc.data() + desc.size() - sizeof(EndpointDesc) - sizeof(uint64_t),
+                  sizeof(EndpointDesc), &ep, sizeof(ep)), EOK);
+
+    EndpointDesc parsedEp{};
+    std::string blob;
+    ASSERT_EQ(mgr.GetParamsFromMemDesc(desc.data(), static_cast<uint32_t>(desc.size()), parsedEp, blob), HCCL_SUCCESS);
+    EXPECT_EQ(blob.size(), LEGACY_ROCE_RDMA_BLOB_SIZE);
+    ASSERT_EQ(LEGACY_ROCE_RDMA_BLOB_SIZE, 33U);
+    hccl::RemoteRdmaRmaBuffer remote;
+    ASSERT_EQ(remote.Deserialize(blob), HCCL_SUCCESS);
+    EXPECT_EQ(remote.GetAddr(), reinterpret_cast<void*>(0x8000));
+    EXPECT_EQ(remote.GetDevAddr(), reinterpret_cast<void*>(0x8000));
+    EXPECT_EQ(remote.GetKey(), 42U);
+    EXPECT_EQ(remote.GetSize(), 0x100U);
+
+    HcommMem out{};
+    ASSERT_EQ(mgr.MemoryImport(desc.data(), static_cast<uint32_t>(desc.size()), &out), HCCL_SUCCESS);
+    EXPECT_EQ(mgr.MemoryUnimport(desc.data(), static_cast<uint32_t>(desc.size())), HCCL_SUCCESS);
+    EXPECT_TRUE(mgr.remoteRdmaRmaBufferMgrs_.empty());
+}
+
+TEST_F(AicpuTsRoceRegedMemMgrTest, Ut_HostRoceMemDesc_RejectInvalidStringLengthBeforeAllocation)
+{
+    AicpuTsRoceRegedMemMgr mgr(nullptr, nullptr);
+    EndpointDesc ep{};
+    ep.loc.locType = ENDPOINT_LOC_TYPE_HOST;
+    const uint32_t infoLen = UINT32_MAX;
+    std::vector<char> desc(24U + sizeof(EndpointDesc) + sizeof(uint64_t), 0);
+    ASSERT_EQ(memcpy_s(desc.data() + 20U, sizeof(infoLen), &infoLen, sizeof(infoLen)), EOK);
+    ASSERT_EQ(memcpy_s(desc.data() + 24U, sizeof(ep), &ep, sizeof(ep)), EOK);
+    EndpointDesc parsedEp{};
+    std::string blob;
+    EXPECT_EQ(mgr.GetParamsFromMemDesc(desc.data(), static_cast<uint32_t>(desc.size()), parsedEp, blob), HCCL_E_PARA);
+}
+
+TEST_F(AicpuTsRoceRegedMemMgrTest, Ut_HostRoceMemDesc_RejectInvalidDtoBytes)
+{
+    AicpuTsRoceRegedMemMgr mgr(nullptr, nullptr);
+    EndpointDesc ep{};
+    ep.protocol = COMM_PROTOCOL_ROCE;
+    ep.loc.locType = ENDPOINT_LOC_TYPE_HOST;
+    Hccl::ExchangeRdmaBufferDto dto(0x8000, 0x100, 42U, "payload");
+    Hccl::BinaryStream stream;
+    dto.Serialize(stream);
+    std::vector<char> desc;
+    stream.Dump(desc);
+    desc.resize(desc.size() + sizeof(EndpointDesc) + sizeof(uint64_t));
+    ASSERT_EQ(memcpy_s(desc.data() + desc.size() - sizeof(EndpointDesc) - sizeof(uint64_t), sizeof(EndpointDesc),
+                       &ep, sizeof(ep)), EOK);
+    const uint8_t invalidType = 0xFFU;
+    ASSERT_EQ(memcpy_s(desc.data(), sizeof(invalidType), &invalidType, sizeof(invalidType)), EOK);
+    EndpointDesc parsedEp{};
+    std::string blob;
+    EXPECT_EQ(mgr.GetParamsFromMemDesc(desc.data(), static_cast<uint32_t>(desc.size()), parsedEp, blob), HCCL_E_PARA);
+    HcommMem out{};
+    desc.pop_back();
+    EXPECT_NE(mgr.MemoryImport(desc.data(), static_cast<uint32_t>(desc.size()), &out), HCCL_SUCCESS);
+}
+
+TEST_F(AicpuTsRoceRegedMemMgrTest, Ut_NativeDeviceRoceMemDesc_RemainsUnchanged)
+{
+    AicpuTsRoceRegedMemMgr mgr(nullptr, nullptr);
+    EndpointDesc ep{};
+    ep.loc.locType = ENDPOINT_LOC_TYPE_DEVICE;
+    const std::string blob = "native-rdma-blob";
+    std::vector<char> desc(blob.begin(), blob.end());
+    desc.resize(blob.size() + sizeof(EndpointDesc));
+    ASSERT_EQ(memcpy_s(desc.data() + blob.size(), sizeof(ep), &ep, sizeof(ep)), EOK);
+    EndpointDesc parsedEp{};
+    std::string parsedBlob;
+    EXPECT_EQ(mgr.GetParamsFromMemDesc(desc.data(), static_cast<uint32_t>(desc.size()), parsedEp, parsedBlob),
+        HCCL_SUCCESS);
+    EXPECT_EQ(parsedBlob, blob);
+    EXPECT_EQ(std::memcmp(&parsedEp, &ep, sizeof(ep)), 0);
 }
 
 TEST_F(AicpuTsRoceRegedMemMgrTest, Ut_RegisterMemory_WithNetDev_MockLocalRdmaInit_ThenAgain_Returns_SUCCESS)

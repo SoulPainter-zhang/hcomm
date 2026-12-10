@@ -1616,7 +1616,7 @@ TEST_F(HostCpuRoceChannelTest, Ut_BuildNotifyWrHybird_RemoteNotifyIdx0_Expect_HC
     impl_->isHybridMode_ = false;
 }
 
-// CreateNotifyHybird: 正常流程，HrtRaMrReg 成功
+// CreateNotifyHybird: 注册成功，保存 verbs MR 并由析构解注册。
 TEST_F(HostCpuRoceChannelTest, Ut_CreateNotifyHybird_MrRegSuccess_Expect_HCCL_SUCCESS)
 {
     SetupSuccessfulConnectionMocks();
@@ -1630,13 +1630,19 @@ TEST_F(HostCpuRoceChannelTest, Ut_CreateNotifyHybird_MrRegSuccess_Expect_HCCL_SU
     // Mock HostRdmaConnection::GetQpInfo 返回有效的 QP 信息
     Hccl::QpInfo qpInfo;
     qpInfo.qpHandle = reinterpret_cast<void*>(0x4000);
-    qpInfo.qp = reinterpret_cast<struct ibv_qp*>(0x4001);
+    static ibv_pd pd{};
+    static ibv_qp qp{};
+    qp.pd = &pd;
+    qpInfo.qp = &qp;
     qpInfo.sendCq = reinterpret_cast<struct ibv_cq*>(0x4002);
     qpInfo.recvCq = reinterpret_cast<struct ibv_cq*>(0x4003);
     MOCKER_CPP(&HostRdmaConnection::GetQpInfo).stubs().will(returnValue(qpInfo));
 
-    // Mock HrtRaMrReg 返回成功
-    MOCKER(HrtRaMrReg).stubs().will(returnValue(HCCL_SUCCESS));
+    // Mock verbs MR 注册成功
+    static ibv_mr mr{};
+    mr.lkey = 77U;
+    MOCKER_CPP(&HostCpuRoceChannel::IbvRegMr).stubs().will(returnValue(&mr));
+    MOCKER_CPP(&HostCpuRoceChannel::IbvDeregMr).stubs().will(returnValue(0));
 
     // 调用 CreateNotifyHybird，notifyType = DATA_NOTIFY_MEM, notifyId = 1
     HcclResult ret = impl_->CreateNotifyHybird(hccl::MemType::DATA_NOTIFY_MEM, 1);
@@ -1650,10 +1656,20 @@ TEST_F(HostCpuRoceChannelTest, Ut_CreateNotifyHybird_MrRegSuccess_Expect_HCCL_SU
     EXPECT_EQ(impl_->hybridNotifyValues_[hccl::MemType::DATA_NOTIFY_MEM]->load(), 0U);
     EXPECT_EQ(impl_->localMemMsg_[hccl::MemType::DATA_NOTIFY_MEM].addr,
         impl_->hybridNotifyValues_[hccl::MemType::DATA_NOTIFY_MEM].get());
-    impl_->isHybridMode_ = false; // 析构前设置为 false 避免调用 HrtRaMrDereg
+    EXPECT_EQ(impl_->hybridNotifyMrs_[hccl::MemType::DATA_NOTIFY_MEM], &mr);
+    EXPECT_EQ(impl_->localMemMsg_[hccl::MemType::DATA_NOTIFY_MEM].lkey, 77U);
+    EXPECT_EQ(impl_->CreateNotifyHybird(hccl::MemType::DATA_NOTIFY_MEM, 1), HCCL_E_PARA);
+    EXPECT_EQ(impl_->CreateNotifyHybird(hccl::MEM_TYPE_RESERVED, 0), HCCL_E_PARA);
+
+    uint32_t deregCount = 0U;
+    MOCKER_CPP(&HostCpuRoceChannel::IbvDeregMr).reset();
+    MOCKER_CPP(&HostCpuRoceChannel::IbvDeregMr).stubs().with(mockcpp::any()).will(
+        invoke([&deregCount](ibv_mr*) { deregCount++; return 0; }));
+    impl_.reset();
+    EXPECT_EQ(deregCount, 1U);
 }
 
-// CreateNotifyHybird: HrtRaMrReg 失败，返回 HCCL_E_MEMORY
+// CreateNotifyHybird: ibv_reg_mr 失败，返回 HCCL_E_MEMORY 且不保留资源。
 TEST_F(HostCpuRoceChannelTest, Ut_CreateNotifyHybird_MrRegFailed_Expect_HCCL_E_MEMORY)
 {
     SetupSuccessfulConnectionMocks();
@@ -1667,22 +1683,24 @@ TEST_F(HostCpuRoceChannelTest, Ut_CreateNotifyHybird_MrRegFailed_Expect_HCCL_E_M
     // Mock HostRdmaConnection::GetQpInfo 返回有效的 QP 信息
     Hccl::QpInfo qpInfo;
     qpInfo.qpHandle = reinterpret_cast<void*>(0x4000);
-    qpInfo.qp = reinterpret_cast<struct ibv_qp*>(0x4001);
+    static ibv_pd pd{};
+    static ibv_qp qp{};
+    qp.pd = &pd;
+    qpInfo.qp = &qp;
     qpInfo.sendCq = reinterpret_cast<struct ibv_cq*>(0x4002);
     qpInfo.recvCq = reinterpret_cast<struct ibv_cq*>(0x4003);
     MOCKER_CPP(&HostRdmaConnection::GetQpInfo).stubs().will(returnValue(qpInfo));
 
-    // Mock HrtRaMrReg 返回失败
-    MOCKER(HrtRaMrReg).stubs().will(returnValue(HCCL_E_MEMORY));
+    // Mock verbs MR 注册失败
+    MOCKER_CPP(&HostCpuRoceChannel::IbvRegMr).stubs().will(returnValue(static_cast<ibv_mr*>(nullptr)));
 
     // 调用 CreateNotifyHybird，HrtRaMrReg 失败应返回 HCCL_E_MEMORY
     HcclResult ret = impl_->CreateNotifyHybird(hccl::MemType::ACK_NOTIFY_MEM, 0);
     EXPECT_EQ(ret, HCCL_E_MEMORY);
 
-    impl_->isHybridMode_ = false;
+    EXPECT_EQ(impl_->hybridNotifyMrs_[hccl::MemType::ACK_NOTIFY_MEM], nullptr);
+    EXPECT_EQ(impl_->hybridNotifyValues_[hccl::MemType::ACK_NOTIFY_MEM], nullptr);
 }
-
-// CreateNotifyHybird: 原子通知内存必须初始化为 0。
 TEST_F(HostCpuRoceChannelTest, Ut_CreateNotifyHybird_InitializesAtomicToZero)
 {
     SetupSuccessfulConnectionMocks();
@@ -1696,12 +1714,18 @@ TEST_F(HostCpuRoceChannelTest, Ut_CreateNotifyHybird_InitializesAtomicToZero)
     // Mock HostRdmaConnection::GetQpInfo 返回有效的 QP 信息
     Hccl::QpInfo qpInfo;
     qpInfo.qpHandle = reinterpret_cast<void*>(0x4000);
-    qpInfo.qp = reinterpret_cast<struct ibv_qp*>(0x4001);
+    static ibv_pd pd{};
+    static ibv_qp qp{};
+    qp.pd = &pd;
+    qpInfo.qp = &qp;
     qpInfo.sendCq = reinterpret_cast<struct ibv_cq*>(0x4002);
     qpInfo.recvCq = reinterpret_cast<struct ibv_cq*>(0x4003);
     MOCKER_CPP(&HostRdmaConnection::GetQpInfo).stubs().will(returnValue(qpInfo));
 
-    MOCKER(HrtRaMrReg).stubs().will(returnValue(HCCL_SUCCESS));
+    static ibv_mr mr{};
+    mr.lkey = 77U;
+    MOCKER_CPP(&HostCpuRoceChannel::IbvRegMr).stubs().will(returnValue(&mr));
+    MOCKER_CPP(&HostCpuRoceChannel::IbvDeregMr).stubs().will(returnValue(0));
 
     HcclResult ret = impl_->CreateNotifyHybird(hccl::MemType::DATA_NOTIFY_MEM, 2);
     EXPECT_EQ(ret, HCCL_SUCCESS);
@@ -1723,11 +1747,17 @@ TEST_F(HostCpuRoceChannelTest, Ut_CreateNotifyValueBufferHybird_Success_Expect_H
 
     Hccl::QpInfo qpInfo;
     qpInfo.qpHandle = reinterpret_cast<void*>(0x4000);
-    qpInfo.qp = reinterpret_cast<struct ibv_qp*>(0x4001);
+    static ibv_pd pd{};
+    static ibv_qp qp{};
+    qp.pd = &pd;
+    qpInfo.qp = &qp;
     qpInfo.sendCq = reinterpret_cast<struct ibv_cq*>(0x4002);
     qpInfo.recvCq = reinterpret_cast<struct ibv_cq*>(0x4003);
     MOCKER_CPP(&HostRdmaConnection::GetQpInfo).stubs().will(returnValue(qpInfo));
-    MOCKER(HrtRaMrReg).stubs().will(returnValue(HCCL_SUCCESS));
+    static ibv_mr mr{};
+    mr.lkey = 77U;
+    MOCKER_CPP(&HostCpuRoceChannel::IbvRegMr).stubs().will(returnValue(&mr));
+    MOCKER_CPP(&HostCpuRoceChannel::IbvDeregMr).stubs().will(returnValue(0));
 
     HcclResult ret = impl_->CreateNotifyValueBufferHybird();
     EXPECT_EQ(ret, HCCL_SUCCESS);
@@ -1751,11 +1781,17 @@ TEST_F(HostCpuRoceChannelTest, Ut_CreateNotifyBufferHybird_Success_Expect_HCCL_S
 
     Hccl::QpInfo qpInfo;
     qpInfo.qpHandle = reinterpret_cast<void*>(0x4000);
-    qpInfo.qp = reinterpret_cast<struct ibv_qp*>(0x4001);
+    static ibv_pd pd{};
+    static ibv_qp qp{};
+    qp.pd = &pd;
+    qpInfo.qp = &qp;
     qpInfo.sendCq = reinterpret_cast<struct ibv_cq*>(0x4002);
     qpInfo.recvCq = reinterpret_cast<struct ibv_cq*>(0x4003);
     MOCKER_CPP(&HostRdmaConnection::GetQpInfo).stubs().will(returnValue(qpInfo));
-    MOCKER(HrtRaMrReg).stubs().will(returnValue(HCCL_SUCCESS));
+    static ibv_mr mr{};
+    mr.lkey = 77U;
+    MOCKER_CPP(&HostCpuRoceChannel::IbvRegMr).stubs().will(returnValue(&mr));
+    MOCKER_CPP(&HostCpuRoceChannel::IbvDeregMr).stubs().will(returnValue(0));
 
     const u64 kBufSize = 2048;
     u8* buffer = new (std::nothrow) u8[kBufSize];
@@ -1766,13 +1802,23 @@ TEST_F(HostCpuRoceChannelTest, Ut_CreateNotifyBufferHybird_Success_Expect_HCCL_S
     HcclResult ret = impl_->CreateNotifyBufferHybird(hccl::MemType::DATA_NOTIFY_MEM, 1, data, size);
     EXPECT_EQ(ret, HCCL_SUCCESS);
     EXPECT_EQ(size, kBufSize - sizeof(hccl::MemMsg));
-
-    if (impl_->localMemMsg_[hccl::MemType::DATA_NOTIFY_MEM].addr != nullptr) {
-        impl_->hybridNotifyValues_[hccl::MemType::DATA_NOTIFY_MEM].reset();
-        impl_->localMemMsg_[hccl::MemType::DATA_NOTIFY_MEM].addr = nullptr;
-    }
-    impl_->isHybridMode_ = false;
+    EXPECT_EQ(impl_->hybridNotifyMrs_[hccl::MemType::DATA_NOTIFY_MEM], &mr);
     delete[] buffer;
+}
+
+TEST_F(HostCpuRoceChannelTest, Ut_CreateNotifyBufferHybird_InvalidBuffer_DoesNotRegisterMr)
+{
+    auto impl_ = std::make_unique<hcomm::HostCpuRoceChannel>(endpointHandle, channelDesc);
+    impl_->isHybridMode_ = true;
+    u8* nullData = nullptr;
+    u64 nullSize = 2048U;
+    EXPECT_EQ(impl_->CreateNotifyBufferHybird(hccl::DATA_NOTIFY_MEM, 1, nullData, nullSize), HCCL_E_PTR);
+    u8 data = 0U;
+    u8* smallData = &data;
+    u64 smallSize = sizeof(hccl::MemMsg) - 1U;
+    EXPECT_EQ(impl_->CreateNotifyBufferHybird(hccl::DATA_NOTIFY_MEM, 1, smallData, smallSize), HCCL_E_PARA);
+    EXPECT_EQ(impl_->hybridNotifyMrs_[hccl::MemType::DATA_NOTIFY_MEM], nullptr);
+    EXPECT_EQ(impl_->hybridNotifyValues_[hccl::MemType::DATA_NOTIFY_MEM], nullptr);
 }
 
 TEST_F(HostCpuRoceChannelTest, Ut_ExchangeCapability_EmptyPeer_Reject)
@@ -1801,10 +1847,9 @@ TEST_F(HostCpuRoceChannelTest, Ut_RegisterUserMemHybird_ReusesRegisteredMrPair)
     auto impl_ = CreateInitAndConnect();
     impl_->isHybridMode_ = true;
     impl_->connections_.clear();
-    auto completionBuffer = std::make_shared<Hccl::Buffer>(static_cast<uintptr_t>(0x9000U), 8U);
+    auto completionBuffer = std::make_shared<Hccl::Buffer>(
+        static_cast<uintptr_t>(0x9000U), 32768U, HCCL_MEM_TYPE_HOST, "_hixl_builtin_host_trans_flag");
     auto completion = std::make_shared<Hccl::LocalRdmaRmaBuffer>(completionBuffer, reinterpret_cast<void*>(0x1000000));
-    MOCKER(HrtRaMrReg).stubs().will(returnValue(HCCL_E_INTERNAL));
-    MOCKER(HrtRaMrDereg).stubs().will(returnValue(HCCL_E_INTERNAL));
 
     for (bool completionFirst : {false, true}) {
         impl_->localRmaBuffers_.clear();
@@ -1832,6 +1877,36 @@ TEST_F(HostCpuRoceChannelTest, Ut_RegisterUserMemHybird_ReusesRegisteredMrPair)
     }
 }
 
+TEST_F(HostCpuRoceChannelTest, Ut_RegisterUserMemHybird_RejectsInvalidTaggedPairs)
+{
+    SetupSuccessfulConnectionMocks();
+    auto impl_ = CreateInitAndConnect();
+    impl_->isHybridMode_ = true;
+    impl_->connections_.clear();
+    auto untagged = std::make_shared<Hccl::Buffer>(static_cast<uintptr_t>(0x9000U), 32768U);
+    auto untaggedMr = std::make_shared<Hccl::LocalRdmaRmaBuffer>(untagged, reinterpret_cast<void*>(0x1000000));
+    impl_->localRmaBuffers_ = {localRdmaRmaBuffer.get(), untaggedMr.get()};
+    EXPECT_EQ(impl_->RegisterUserMemHybird(), HCCL_E_PARA);
+
+    auto secondFlag = std::make_shared<Hccl::Buffer>(
+        static_cast<uintptr_t>(0xa000U), 32768U, HCCL_MEM_TYPE_HOST, "_hixl_builtin_host_trans_flag");
+    auto secondFlagMr = std::make_shared<Hccl::LocalRdmaRmaBuffer>(secondFlag, reinterpret_cast<void*>(0x1000000));
+    impl_->localRmaBuffers_ = {untaggedMr.get(), secondFlagMr.get()};
+    EXPECT_EQ(impl_->RegisterUserMemHybird(), HCCL_E_PARA);
+
+    auto overlapFlag = std::make_shared<Hccl::Buffer>(
+        localRdmaRmaBuffer->GetAddr(), 32768U, HCCL_MEM_TYPE_HOST, "_hixl_builtin_host_trans_flag");
+    auto overlapMr = std::make_shared<Hccl::LocalRdmaRmaBuffer>(overlapFlag, reinterpret_cast<void*>(0x1000000));
+    impl_->localRmaBuffers_ = {localRdmaRmaBuffer.get(), overlapMr.get()};
+    EXPECT_EQ(impl_->RegisterUserMemHybird(), HCCL_E_PARA);
+
+    auto smallFlag = std::make_shared<Hccl::Buffer>(
+        static_cast<uintptr_t>(0xb000U), 4U, HCCL_MEM_TYPE_HOST, "_hixl_builtin_host_trans_flag");
+    auto smallMr = std::make_shared<Hccl::LocalRdmaRmaBuffer>(smallFlag, reinterpret_cast<void*>(0x1000000));
+    impl_->localRmaBuffers_ = {localRdmaRmaBuffer.get(), smallMr.get()};
+    EXPECT_EQ(impl_->RegisterUserMemHybird(), HCCL_E_PARA);
+}
+
 TEST_F(HostCpuRoceChannelTest, Ut_BuildExchangeDataHybird_Success_Expect_HCCL_SUCCESS)
 {
     SetupSuccessfulConnectionMocks();
@@ -1842,8 +1917,17 @@ TEST_F(HostCpuRoceChannelTest, Ut_BuildExchangeDataHybird_Success_Expect_HCCL_SU
     impl_->connections_.push_back(std::move(dummyConn));
     Hccl::QpInfo qpInfo{};
     qpInfo.qpHandle = reinterpret_cast<void*>(0x4000);
+    static ibv_pd pd{};
+    static ibv_qp qp{};
+    qp.pd = &pd;
+    qpInfo.qp = &qp;
     MOCKER_CPP(&HostRdmaConnection::GetQpInfo).stubs().will(returnValue(qpInfo));
-    MOCKER(HrtRaMrReg).stubs().will(returnValue(HCCL_SUCCESS));
+    static ibv_mr mr{};
+    mr.lkey = 77U;
+    MOCKER_CPP(&HostCpuRoceChannel::IbvRegMr).stubs().will(returnValue(&mr));
+    uint32_t deregCount = 0U;
+    MOCKER_CPP(&HostCpuRoceChannel::IbvDeregMr).stubs().with(mockcpp::any()).will(
+        invoke([&deregCount](ibv_mr*) { deregCount++; return 0; }));
     impl_->localMemMsg_[hccl::USER_INPUT_MEM].addr = reinterpret_cast<void*>(0x6000U);
     impl_->localMemMsg_[hccl::USER_INPUT_MEM].len = 64U;
     impl_->localMemMsg_[hccl::USER_INPUT_MEM].lkey = 1U;
@@ -1863,6 +1947,17 @@ TEST_F(HostCpuRoceChannelTest, Ut_BuildExchangeDataHybird_Success_Expect_HCCL_SU
     EXPECT_EQ(remotePayload.addr, impl_->localMemMsg_[hccl::USER_INPUT_MEM].addr);
     EXPECT_EQ(remoteCompletion.addr, impl_->localMemMsg_[hccl::USER_OUTPUT_MEM].addr);
     EXPECT_EQ(remoteCompletion.len, HYBRID_COMPLETION_SIZE);
+    EXPECT_NE(impl_->hybridNotifyValues_[hccl::DATA_NOTIFY_MEM], nullptr);
+    EXPECT_NE(impl_->hybridNotifyValues_[hccl::ACK_NOTIFY_MEM], nullptr);
+    EXPECT_NE(impl_->hybridNotifyValues_[hccl::NOTIFY_SRC_MEM], nullptr);
+    EXPECT_NE(impl_->localMemMsg_[hccl::DATA_NOTIFY_MEM].addr,
+        impl_->localMemMsg_[hccl::ACK_NOTIFY_MEM].addr);
+    EXPECT_NE(impl_->localMemMsg_[hccl::DATA_NOTIFY_MEM].addr,
+        impl_->localMemMsg_[hccl::NOTIFY_SRC_MEM].addr);
+    EXPECT_NE(impl_->localMemMsg_[hccl::ACK_NOTIFY_MEM].addr,
+        impl_->localMemMsg_[hccl::NOTIFY_SRC_MEM].addr);
+    impl_.reset();
+    EXPECT_EQ(deregCount, 3U);
 }
 
 TEST_F(HostCpuRoceChannelTest, Ut_GetRemoteAddrHybird_Success_Expect_HCCL_SUCCESS)
