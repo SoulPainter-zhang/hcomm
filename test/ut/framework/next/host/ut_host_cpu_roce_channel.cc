@@ -107,7 +107,7 @@ static bool RecvForHybridModeStub(Hccl::Socket* socket, void* buf, uint32_t size
     memcpy_s(data + 8, sizeof(uint8_t), &nodeType, sizeof(uint8_t));
     uint8_t commStack = 1; // COMM_STACK_TRANSPORT_IBVERBS - 触发 hybrid mode
     memcpy_s(data + 9, sizeof(uint8_t), &commStack, sizeof(uint8_t));
-    uint8_t syncMode = static_cast<uint8_t>(SyncMode::SYNC_MODE_WRITE_NOTIFY);
+    uint8_t syncMode = static_cast<uint8_t>(hcomm::SyncMode::SYNC_MODE_WRITE_NOTIFY);
     memcpy_s(data + 10, sizeof(uint8_t), &syncMode, sizeof(uint8_t));
     uint8_t padding = 0;
     memcpy_s(data + 11, sizeof(uint8_t), &padding, sizeof(uint8_t));
@@ -1717,14 +1717,9 @@ TEST_F(HostCpuRoceChannelTest, Ut_CreateNotifyHybird_MrRegSuccess_Expect_HCCL_SU
     EXPECT_EQ(impl_->CreateNotifyHybird(hccl::MemType::DATA_NOTIFY_MEM, 1), HCCL_E_PARA);
     EXPECT_EQ(impl_->CreateNotifyHybird(hccl::MEM_TYPE_RESERVED, 0), HCCL_E_PARA);
 
-    uint32_t deregCount = 0U;
     MOCKER_CPP(&HostCpuRoceChannel::IbvDeregMr).reset();
-    MOCKER_CPP(&HostCpuRoceChannel::IbvDeregMr).stubs().with(mockcpp::any()).will(invoke([&deregCount](ibv_mr*) {
-        deregCount++;
-        return 0;
-    }));
+    MOCKER_CPP(&HostCpuRoceChannel::IbvDeregMr).expects(once()).with(mockcpp::any()).will(returnValue(0));
     impl_.reset();
-    EXPECT_EQ(deregCount, 1U);
 }
 
 // CreateNotifyHybird: ibv_reg_mr 失败，返回 HCCL_E_MEMORY 且不保留资源。
@@ -1984,11 +1979,7 @@ TEST_F(HostCpuRoceChannelTest, Ut_BuildExchangeDataHybird_Success_Expect_HCCL_SU
     static ibv_mr mr{};
     mr.lkey = 77U;
     MOCKER_CPP(&HostCpuRoceChannel::IbvRegMr).stubs().will(returnValue(&mr));
-    uint32_t deregCount = 0U;
-    MOCKER_CPP(&HostCpuRoceChannel::IbvDeregMr).stubs().with(mockcpp::any()).will(invoke([&deregCount](ibv_mr*) {
-        deregCount++;
-        return 0;
-    }));
+    MOCKER_CPP(&HostCpuRoceChannel::IbvDeregMr).expects(exactly(3)).with(mockcpp::any()).will(returnValue(0));
     impl_->localMemMsg_[hccl::USER_INPUT_MEM].addr = reinterpret_cast<void*>(0x6000U);
     impl_->localMemMsg_[hccl::USER_INPUT_MEM].len = 64U;
     impl_->localMemMsg_[hccl::USER_INPUT_MEM].lkey = 1U;
@@ -2018,7 +2009,6 @@ TEST_F(HostCpuRoceChannelTest, Ut_BuildExchangeDataHybird_Success_Expect_HCCL_SU
     EXPECT_NE(impl_->localMemMsg_[hccl::DATA_NOTIFY_MEM].addr, impl_->localMemMsg_[hccl::NOTIFY_SRC_MEM].addr);
     EXPECT_NE(impl_->localMemMsg_[hccl::ACK_NOTIFY_MEM].addr, impl_->localMemMsg_[hccl::NOTIFY_SRC_MEM].addr);
     impl_.reset();
-    EXPECT_EQ(deregCount, 3U);
 }
 
 TEST_F(HostCpuRoceChannelTest, Ut_GetRemoteAddrHybird_Success_Expect_HCCL_SUCCESS)

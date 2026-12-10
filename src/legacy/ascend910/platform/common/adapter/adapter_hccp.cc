@@ -339,7 +339,15 @@ HcclResult HrtRaSetQpDepth(RdmaHandle rdmaHandle, unsigned int tempDepth, unsign
 
 HcclResult HrtRaQpNonBlockConnectAsync(QpHandle handle, const SocketHandle sockHandle)
 {
-    s32 ret = DlRaFunction::GetInstance().dlRaQpConnectAsync(handle, sockHandle);
+    auto& dlRa = DlRaFunction::GetInstance();
+    CHK_PRT_RET(
+        dlRa.dlRaQpConnectAsync == nullptr,
+        HCCL_ERROR(
+            "[QpConnectAsync][stage=MissingSymbol] api[HrtRaQpNonBlockConnectAsync], symbol[RaQpConnectAsync], "
+            "qpHandle[%p], fdHandle[%p].",
+            handle, sockHandle),
+        HCCL_E_NETWORK);
+    s32 ret = dlRa.dlRaQpConnectAsync(handle, sockHandle);
     if (ret == 0) {
         return HCCL_SUCCESS;
     } else if (ret == ROCE_EAGAIN) {
@@ -365,29 +373,46 @@ HrtRaQpConnectAsync(QpHandle handle, const SocketHandle sockHandle, std::functio
     HCCL_INFO(
         "[QpConnectAsync][stage=Enter] qpHandle[%p], fdHandle[%p], timeout[%lld]s.", handle, sockHandle,
         static_cast<long long>(timeoutSec.count()));
+    auto& dlRa = DlRaFunction::GetInstance();
+    CHK_PRT_RET(
+        dlRa.dlRaQpConnectAsync == nullptr,
+        HCCL_ERROR(
+            "[QpConnectAsync][stage=MissingSymbol] symbol[RaQpConnectAsync], qpHandle[%p], fdHandle[%p]. "
+            "Check the preceding DlRaFunctionInit/dlsym errors and the installed RA library.",
+            handle, sockHandle),
+        HCCL_E_NETWORK);
     while (true) {
         CHK_PRT_RET(
-            needStop(),
+            needStop && needStop(),
             HCCL_ERROR(
                 "[QpConnectAsync][stage=Cancelled] qpHandle[%p], fdHandle[%p], retryCount[%llu].", handle, sockHandle,
                 static_cast<unsigned long long>(retryCount)),
             HCCL_E_INTERNAL);
 
-        ret = DlRaFunction::GetInstance().dlRaQpConnectAsync(handle, sockHandle);
         const auto now = chrono::steady_clock::now();
         const auto elapsedMs = chrono::duration_cast<chrono::milliseconds>(now - startTime).count();
         if (retryCount == 0 || now - lastLogTime >= chrono::seconds(10)) {
             HCCL_INFO(
+                "[QpConnectAsync][stage=DriverCall] qpHandle[%p], fdHandle[%p], retryCount[%llu], elapsedMs[%lld].",
+                handle, sockHandle, static_cast<unsigned long long>(retryCount),
+                static_cast<long long>(elapsedMs));
+        }
+        ret = dlRa.dlRaQpConnectAsync(handle, sockHandle);
+        const auto returnTime = chrono::steady_clock::now();
+        const auto returnElapsedMs = chrono::duration_cast<chrono::milliseconds>(returnTime - startTime).count();
+        if (retryCount == 0 || returnTime - lastLogTime >= chrono::seconds(10)) {
+            HCCL_INFO(
                 "[QpConnectAsync][stage=DriverReturn] qpHandle[%p], fdHandle[%p], ret[%d], retryCount[%llu], "
                 "elapsedMs[%lld].",
                 handle, sockHandle, ret, static_cast<unsigned long long>(retryCount),
-                static_cast<long long>(elapsedMs));
-            lastLogTime = now;
+                static_cast<long long>(returnElapsedMs));
+            lastLogTime = returnTime;
         }
         if (ret == 0) {
             HCCL_INFO(
                 "[QpConnectAsync][stage=Complete] qpHandle[%p], fdHandle[%p], retryCount[%llu], elapsedMs[%lld].",
-                handle, sockHandle, static_cast<unsigned long long>(retryCount), static_cast<long long>(elapsedMs));
+                handle, sockHandle, static_cast<unsigned long long>(retryCount),
+                static_cast<long long>(returnElapsedMs));
             break;
         } else if (ret == SOCK_EAGAIN) {
             bool bTimeout = (now - startTime) >= timeoutSec;
@@ -415,7 +440,15 @@ HrtRaQpConnectAsync(QpHandle handle, const SocketHandle sockHandle, std::functio
 
 s32 hrtGetRaQpStatus(QpHandle handle, int* status)
 {
-    return DlRaFunction::GetInstance().dlRaGetQpStatus(handle, status);
+    auto& dlRa = DlRaFunction::GetInstance();
+    if (dlRa.dlRaGetQpStatus == nullptr) {
+        HCCL_ERROR(
+            "[QpConnectAsync][stage=MissingQpStatusSymbol] symbol[RaGetQpStatus], qpHandle[%p]. "
+            "Check the preceding DlRaFunctionInit/dlsym errors and the installed RA library.",
+            handle);
+        return HCCL_E_NETWORK;
+    }
+    return dlRa.dlRaGetQpStatus(handle, status);
 }
 
 HcclResult HrtRaMrReg(QpHandle handle, struct MrInfoT* mrInfo)

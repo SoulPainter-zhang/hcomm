@@ -300,6 +300,27 @@ TEST_F(RuntimeTest, test_hrtRaQpConnectAsync)
     GlobalMockObject::verify();
 }
 
+TEST_F(RuntimeTest, test_hrtRaQpConnectAsync_EmptyCallbacks)
+{
+    auto& dlRa = DlRaFunction::GetInstance();
+    auto originalConnect = dlRa.dlRaQpConnectAsync;
+    auto originalGetStatus = dlRa.dlRaGetQpStatus;
+    int qpStatus = -1;
+    dlRa.dlRaQpConnectAsync = [](QpHandle, SocketHandle) {
+        return 0;
+    };
+    EXPECT_EQ(HrtRaQpConnectAsync(nullptr, nullptr, std::function<bool()>{}, 1), HCCL_SUCCESS);
+    EXPECT_EQ(HrtRaQpNonBlockConnectAsync(nullptr, nullptr), HCCL_SUCCESS);
+
+    dlRa.dlRaQpConnectAsync = {};
+    EXPECT_EQ(HrtRaQpConnectAsync(nullptr, nullptr, std::function<bool()>{}, 1), HCCL_E_NETWORK);
+    EXPECT_EQ(HrtRaQpNonBlockConnectAsync(nullptr, nullptr), HCCL_E_NETWORK);
+    dlRa.dlRaGetQpStatus = {};
+    EXPECT_EQ(hrtGetRaQpStatus(nullptr, &qpStatus), HCCL_E_NETWORK);
+    dlRa.dlRaQpConnectAsync = originalConnect;
+    dlRa.dlRaGetQpStatus = originalGetStatus;
+}
+
 TEST_F(RuntimeTest, test_hrtRaQpConnectAsync_RetriesEagain)
 {
     int qp = 0;
