@@ -2500,6 +2500,57 @@ TEST(HybridRoceExchangeTest, RoundTripPreservesNotifyAndMemoryPair)
     EXPECT_EQ(remoteCompletion.mrRegFlag, 0);
 }
 
+TEST(HybridRoceExchangeTest, FallsBackToCompletionForMissingDeviceNotify)
+{
+    hccl::MemMsg dataNotify{};
+    hccl::MemMsg notifySrc{};
+    std::vector<uint8_t> bytes;
+    ASSERT_EQ(BuildHybridExchange(1U, dataNotify, notifySrc, 0U,
+        MakeHybridPayload(), MakeHybridCompletion(), bytes), HCCL_SUCCESS);
+    hccl::MemMsg remoteNotify{};
+    hccl::MemMsg remoteSrc{};
+    hccl::MemMsg payload{};
+    hccl::MemMsg completion{};
+    uint8_t atomicWrite = 1U;
+    ASSERT_EQ(ParseHybridExchange(bytes.data(), bytes.size(), remoteNotify, remoteSrc, atomicWrite,
+        payload, completion), HCCL_SUCCESS);
+    for (const auto* mem : {&remoteNotify, &remoteSrc}) {
+        EXPECT_EQ(mem->addr, reinterpret_cast<void*>(0x400000U));
+        EXPECT_EQ(mem->len, HYBRID_COMPLETION_SIZE);
+        EXPECT_EQ(mem->lkey, MakeHybridCompletion().key);
+    }
+    EXPECT_EQ(remoteNotify.memType, hccl::MemType::DATA_NOTIFY_MEM);
+    EXPECT_EQ(remoteSrc.memType, hccl::MemType::NOTIFY_SRC_MEM);
+}
+
+TEST(HybridRoceExchangeTest, PreservesIndependentHostNotifyMrs)
+{
+    hccl::MemMsg dataNotify{};
+    dataNotify.addr = reinterpret_cast<void*>(0x3000U);
+    dataNotify.len = 4U;
+    dataNotify.lkey = 10U;
+    hccl::MemMsg notifySrc{};
+    notifySrc.addr = reinterpret_cast<void*>(0x4000U);
+    notifySrc.len = 4U;
+    notifySrc.lkey = 20U;
+    std::vector<uint8_t> bytes;
+    ASSERT_EQ(BuildHybridExchange(1U, dataNotify, notifySrc, 0U,
+        MakeHybridPayload(), MakeHybridCompletion(), bytes), HCCL_SUCCESS);
+    hccl::MemMsg remoteNotify{};
+    hccl::MemMsg remoteSrc{};
+    hccl::MemMsg payload{};
+    hccl::MemMsg completion{};
+    uint8_t atomicWrite = 1U;
+    ASSERT_EQ(ParseHybridExchange(bytes.data(), bytes.size(), remoteNotify, remoteSrc, atomicWrite,
+        payload, completion), HCCL_SUCCESS);
+    EXPECT_EQ(remoteNotify.addr, dataNotify.addr);
+    EXPECT_EQ(remoteNotify.len, dataNotify.len);
+    EXPECT_EQ(remoteNotify.lkey, dataNotify.lkey);
+    EXPECT_EQ(remoteSrc.addr, notifySrc.addr);
+    EXPECT_EQ(remoteSrc.len, notifySrc.len);
+    EXPECT_EQ(remoteSrc.lkey, notifySrc.lkey);
+}
+
 TEST(HybridRoceExchangeTest, FixedMemWireLayoutAndRejectsReservedBits)
 {
     std::vector<uint8_t> bytes;

@@ -359,6 +359,12 @@ else()
     )
 endif()
 
+find_library(HCOMM_IBVERBS_LIBRARY NAMES ibverbs libibverbs.so.1)
+if(NOT HCOMM_IBVERBS_LIBRARY)
+    message(FATAL_ERROR "libibverbs is required to link libhcomm.so")
+endif()
+target_link_libraries(hcomm ${HCOMM_IBVERBS_LIBRARY})
+
 # 安装 hcomm 库
 install(TARGETS hcomm
     LIBRARY DESTINATION ${INSTALL_LIBRARY_DIR} ${INSTALL_OPTIONAL}

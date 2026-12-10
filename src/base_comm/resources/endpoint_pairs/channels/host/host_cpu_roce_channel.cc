@@ -1477,6 +1477,8 @@ constexpr u32 DEFAULT_LOCAL_NOTIFY_SIZE = 4;
 HcclResult HostCpuRoceChannel::CreateNotifyHybird(hccl::MemType notifyType, uint32_t notifyId)
 {
     const uint32_t type = static_cast<uint32_t>(notifyType);
+    HCCL_INFO("[HybridHost][stage=CreateNotify] begin, type=%u, notifyId=%u, size=%u",
+        type, notifyId, DEFAULT_LOCAL_NOTIFY_SIZE);
     CHK_PRT_RET(type >= static_cast<uint32_t>(hccl::MEM_TYPE_RESERVED),
         HCCL_ERROR("[HostCpuRoceChannel::CreateNotifyHybird] invalid notify type=%u", type), HCCL_E_PARA);
     CHK_PRT_RET(hybridNotifyMrs_[type] != nullptr || hybridNotifyValues_[type] != nullptr,
@@ -1493,7 +1495,10 @@ HcclResult HostCpuRoceChannel::CreateNotifyHybird(hccl::MemType notifyType, uint
     std::unique_ptr<std::atomic<uint32_t>> notifyValue(new (std::nothrow) std::atomic<uint32_t>(0U));
     CHK_PTR_NULL(notifyValue);
     errno = 0;
+    HCCL_INFO("[HybridHost][stage=IbvRegMr] begin, type=%u, pd=%p, size=%u",
+        type, qpInfo.qp->pd, localNotifySize_);
     ibv_mr* mr = IbvRegMr(qpInfo.qp->pd, notifyValue.get(), localNotifySize_, localNotifyAccess_);
+    HCCL_INFO("[HybridHost][stage=IbvRegMr] end, type=%u, mr=%p, errno=%d", type, mr, errno);
     CHK_PRT_RET(mr == nullptr,
         HCCL_ERROR("[HostCpuRoceChannel::CreateNotifyHybird] ibv_reg_mr failed, errno=%d, size=%u", errno,
             localNotifySize_),
@@ -1507,6 +1512,7 @@ HcclResult HostCpuRoceChannel::CreateNotifyHybird(hccl::MemType notifyType, uint
     localMemMsg_[notifyType].notifyId = notifyId;
     localMemMsg_[notifyType].mrRegFlag = 1;
     hybridNotifyValues_[notifyType] = std::move(notifyValue);
+    HCCL_INFO("[HybridHost][stage=CreateNotify] complete, type=%u, notifyId=%u", type, notifyId);
     return HCCL_SUCCESS;
 }
 
@@ -1575,6 +1581,7 @@ HcclResult HostCpuRoceChannel::ExchangeCapability()
 HcclResult HostCpuRoceChannel::RegisterUserMemHybird()
 {
     constexpr const char* COMPLETION_TAG = "_hixl_builtin_host_trans_flag";
+    HCCL_INFO("[HybridHost][stage=RegisterUserMem] begin, registeredMrCount=%zu", localRmaBuffers_.size());
     CHK_PRT_RET(localRmaBuffers_.size() != 2U,
         HCCL_ERROR("[HostCpuRoceChannel::%s] exactly payload and completion MRs are required", __func__), HCCL_E_PARA);
     Hccl::LocalRdmaRmaBuffer* payload = nullptr;
@@ -1605,8 +1612,12 @@ HcclResult HostCpuRoceChannel::RegisterUserMemHybird()
         mems[i].len = i == 0U ? buffers[i]->GetSize() : HYBRID_COMPLETION_SIZE;
         mems[i].notifyId = INVALID_DPU_NOTIFY_ID;
     }
-    return ClassifyHybridMemoryPair(mems[0], mems[1], localMemMsg_[hccl::USER_INPUT_MEM],
+    const HcclResult ret = ClassifyHybridMemoryPair(mems[0], mems[1], localMemMsg_[hccl::USER_INPUT_MEM],
         localMemMsg_[hccl::USER_OUTPUT_MEM]);
+    if (ret == HCCL_SUCCESS) {
+        HCCL_INFO("[HybridHost][stage=RegisterUserMem] complete");
+    }
+    return ret;
 }
 
 HcclResult HostCpuRoceChannel::BuildExchangeDataLengthHybird()
@@ -1619,10 +1630,18 @@ constexpr u32 DATA_NOTIFY_ID = 1;
 constexpr u32 ACK_NOTIFY_ID = 0;
 HcclResult HostCpuRoceChannel::BuildExchangeDataHybird()
 {
+    HCCL_INFO("[HybridHost][stage=BuildExchangeData] begin");
     CHK_RET(BuildExchangeDataLengthHybird());
+    HCCL_INFO("[HybridHost][stage=BuildExchangeData] bodySize=%zu", exchangeDataTotalSize_);
+    HCCL_INFO("[HybridHost][stage=CreateNotifySrc] begin");
     CHK_RET(CreateNotifyValueBufferHybird());
+    HCCL_INFO("[HybridHost][stage=CreateNotifySrc] complete");
+    HCCL_INFO("[HybridHost][stage=CreateDataNotify] begin");
     CHK_RET(CreateNotifyHybird(hccl::DATA_NOTIFY_MEM, DATA_NOTIFY_ID));
+    HCCL_INFO("[HybridHost][stage=CreateDataNotify] complete");
+    HCCL_INFO("[HybridHost][stage=CreateAckNotify] begin");
     CHK_RET(CreateNotifyHybird(hccl::ACK_NOTIFY_MEM, ACK_NOTIFY_ID));
+    HCCL_INFO("[HybridHost][stage=CreateAckNotify] complete");
     std::array<RoceMemDetails, 2U> mems{};
     const std::array<hccl::MemType, 2U> memTypes{hccl::USER_INPUT_MEM, hccl::USER_OUTPUT_MEM};
     for (size_t i = 0U; i < mems.size(); ++i) {
@@ -1632,8 +1651,13 @@ HcclResult HostCpuRoceChannel::BuildExchangeDataHybird()
         mems[i].size = mem.len;
         mems[i].key = mem.lkey;
     }
-    return BuildHybridExchange(1U, localMemMsg_[hccl::DATA_NOTIFY_MEM], localMemMsg_[hccl::NOTIFY_SRC_MEM], 0U,
-        mems[0], mems[1], exchangeDataForSend_);
+    HCCL_INFO("[HybridHost][stage=BuildHybridExchange] begin");
+    const HcclResult ret = BuildHybridExchange(1U, localMemMsg_[hccl::DATA_NOTIFY_MEM],
+        localMemMsg_[hccl::NOTIFY_SRC_MEM], 0U, mems[0], mems[1], exchangeDataForSend_);
+    if (ret == HCCL_SUCCESS) {
+        HCCL_INFO("[HybridHost][stage=BuildExchangeData] complete, bodySize=%zu", exchangeDataForSend_.size());
+    }
+    return ret;
 }
 
 HcclResult HostCpuRoceChannel::GetRemoteAddrHybird(hccl::MemType memType, u8*& data, u64& size)
@@ -1715,23 +1739,37 @@ HcclResult HostCpuRoceChannel::ConnectSingleQpHybrid(std::function<bool()> needS
 
 HcclResult HostCpuRoceChannel::ExchangeDataHybird()
 {
+    HCCL_INFO("[HybridHost][stage=RegisterUserMem] enter");
     CHK_RET(RegisterUserMemHybird());
+    HCCL_INFO("[HybridHost][stage=RegisterUserMem] return success");
+    HCCL_INFO("[HybridHost][stage=BuildExchangeData] enter");
     CHK_RET(BuildExchangeDataHybird());
+    HCCL_INFO("[HybridHost][stage=BuildExchangeData] return success");
     HybridExchangeHeader header{HYBRID_EXCHANGE_MAGIC, HYBRID_EXCHANGE_VERSION,
         sizeof(HybridExchangeHeader), static_cast<uint32_t>(exchangeDataForSend_.size()), 0U};
+    HCCL_INFO("[HybridHost][stage=SendHeader] begin, len=%zu", sizeof(header));
     CHK_PRT_RET(!socket_->Send(&header, sizeof(header)),
         HCCL_ERROR("[HostCpuRoceChannel::%s] send exchange header failed", __func__), HCCL_E_NETWORK);
+    HCCL_INFO("[HybridHost][stage=SendHeader] complete, len=%zu", sizeof(header));
     HybridExchangeHeader remoteHeader{};
+    HCCL_INFO("[HybridHost][stage=RecvHeader] begin, len=%zu", sizeof(remoteHeader));
     CHK_PRT_RET(!socket_->Recv(&remoteHeader, sizeof(remoteHeader)),
         HCCL_ERROR("[HostCpuRoceChannel::%s] receive exchange header failed", __func__), HCCL_E_NETWORK);
+    HCCL_INFO("[HybridHost][stage=RecvHeader] complete, len=%zu", sizeof(remoteHeader));
     CHK_PRT_RET(!ParseHybridExchangeHeader(ReinterpretAs<uint8_t*>(&remoteHeader), sizeof(remoteHeader)),
         HCCL_ERROR("[HostCpuRoceChannel::%s] invalid remote exchange header", __func__), HCCL_E_PARA);
+    HCCL_INFO("[HybridHost][stage=SendBody] begin, len=%zu", exchangeDataForSend_.size());
     CHK_PRT_RET(!socket_->Send(exchangeDataForSend_.data(), exchangeDataForSend_.size()),
         HCCL_ERROR("[HostCpuRoceChannel::%s] send exchange body failed", __func__), HCCL_E_NETWORK);
+    HCCL_INFO("[HybridHost][stage=SendBody] complete, len=%zu", exchangeDataForSend_.size());
     exchangeDataForRecv_.resize(remoteHeader.bodySize);
+    HCCL_INFO("[HybridHost][stage=RecvBody] begin, len=%zu", exchangeDataForRecv_.size());
     CHK_PRT_RET(!socket_->Recv(exchangeDataForRecv_.data(), exchangeDataForRecv_.size()),
         HCCL_ERROR("[HostCpuRoceChannel::%s] receive exchange body failed", __func__), HCCL_E_NETWORK);
-    return ParseRecvExchangeDataHybird();
+    HCCL_INFO("[HybridHost][stage=RecvBody] complete, len=%zu", exchangeDataForRecv_.size());
+    CHK_RET(ParseRecvExchangeDataHybird());
+    HCCL_INFO("[HybridHost][stage=ParseRecvExchangeData] complete");
+    return HCCL_SUCCESS;
 }
 
 HcclResult HostCpuRoceChannel::WriteWithNotifyHybrid(void* dst, const void* src, uint64_t len, uint32_t remoteNotifyIdx)

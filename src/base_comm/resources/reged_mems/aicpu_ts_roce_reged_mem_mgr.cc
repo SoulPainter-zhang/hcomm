@@ -12,6 +12,7 @@
 #include "aicpu_ts_roce_reged_mem_mgr.h"
 #include "roce_mem_desc_codec.h"
 #include <algorithm>
+#include <exception>
 #include <mutex>
 #include <unordered_map>
 #include "securec.h"
@@ -265,12 +266,15 @@ HcclResult AicpuTsRoceRegedMemMgr::GetParamsFromMemDesc(
 HcclResult AicpuTsRoceRegedMemMgr::MemoryImport(const void* memDesc, uint32_t descLen, HcommMem* outMem)
 {
     HcclResult ret = HCCL_SUCCESS;
-    EXCEPTION_CATCH(ret = MemoryImportImpl(memDesc, descLen, outMem), {
+    try {
+        ret = MemoryImportImpl(memDesc, descLen, outMem);
+    } catch (const std::exception& e) {
+        HCCL_ERROR("[MemoryImport] exception[%s]", e.what());
         if (outMem != nullptr) {
             *outMem = HcommMem{COMM_MEM_TYPE_INVALID, nullptr, 0};
         }
         return HCCL_E_INTERNAL;
-    });
+    }
     if (ret != HCCL_SUCCESS && outMem != nullptr) {
         *outMem = HcommMem{COMM_MEM_TYPE_INVALID, nullptr, 0};
     }

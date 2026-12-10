@@ -13,6 +13,7 @@
 
 #include "cast_utils.h"
 #include <cstdint>
+#include <exception>
 #include <functional>
 #include <memory>
 #include <mutex>
@@ -62,12 +63,15 @@ public:
     HcclResult MemoryImport(const void* memDesc, uint32_t descLen, HcommMem* outMem) override
     {
         HcclResult ret = HCCL_SUCCESS;
-        EXCEPTION_CATCH(ret = MemoryImportImpl(memDesc, descLen, outMem), {
+        try {
+            ret = MemoryImportImpl(memDesc, descLen, outMem);
+        } catch (const std::exception& e) {
+            HCCL_ERROR("[MemoryImport] exception[%s]", e.what());
             if (outMem != nullptr) {
                 *outMem = HcommMem{COMM_MEM_TYPE_INVALID, nullptr, 0};
             }
             return HCCL_E_INTERNAL;
-        });
+        }
         if (ret != HCCL_SUCCESS && outMem != nullptr) {
             *outMem = HcommMem{COMM_MEM_TYPE_INVALID, nullptr, 0};
         }

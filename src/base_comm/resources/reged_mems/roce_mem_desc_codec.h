@@ -11,18 +11,20 @@
 #ifndef ROCE_MEM_DESC_CODEC_H
 #define ROCE_MEM_DESC_CODEC_H
 
+#include <exception>
 #include <limits>
 #include <memory>
 #include <sstream>
 #include <string>
 #include "exchange_rdma_buffer_dto.h"
+#include "log.h"
 #include "reged_mem_mgr.h"
 #include "remote_rdma_rma_buffer.h"
 
 namespace hcomm {
 constexpr size_t LEGACY_ROCE_RDMA_BLOB_SIZE
     = sizeof(uint8_t) + sizeof(void*) + sizeof(uint64_t) + sizeof(void*) + sizeof(hccl::RmaMemType) + sizeof(uint32_t);
-constexpr size_t ROCE_DTO_FIXED_SIZE = 2U * sizeof(uint64_t) + sizeof(uint32_t) + sizeof(uint32_t);
+constexpr size_t ROCE_DTO_FIXED_SIZE = 2U * sizeof(uint64_t) + sizeof(uint32_t) + sizeof(uint64_t);
 
 namespace internal {
 template <typename T>
@@ -45,12 +47,15 @@ inline bool IsHostRoceMemDesc(const void* memDesc, uint32_t descLen)
 
 inline HcclResult ValidateHostRoceMemDesc(const void* memDesc, uint32_t descLen)
 {
-    uint32_t memInfoLen = 0;
+    constexpr size_t suffixSize = sizeof(EndpointDesc) + sizeof(uint64_t);
+    CHK_PRT_RET(descLen < ROCE_DTO_FIXED_SIZE + suffixSize,
+        HCCL_ERROR("[RoceMemDescCodec] invalid host descriptor length[%u]", descLen), HCCL_E_PARA);
+    uint64_t memInfoLen = 0;
     CHK_RET(ReadPod(memDesc, 2U * sizeof(uint64_t) + sizeof(uint32_t), memInfoLen));
-    const size_t expectedLen = ROCE_DTO_FIXED_SIZE + static_cast<size_t>(memInfoLen) + sizeof(EndpointDesc)
-                               + sizeof(uint64_t);
-    CHK_PRT_RET(expectedLen != descLen,
-        HCCL_ERROR("[RoceMemDescCodec] invalid memInfoLen[%u], descLen[%u]", memInfoLen, descLen), HCCL_E_PARA);
+    const size_t maxInfoLen = descLen - ROCE_DTO_FIXED_SIZE - suffixSize;
+    CHK_PRT_RET(memInfoLen != maxInfoLen,
+        HCCL_ERROR("[RoceMemDescCodec] invalid memInfoLen[%llu], descLen[%u]",
+            static_cast<unsigned long long>(memInfoLen), descLen), HCCL_E_PARA);
     return HCCL_SUCCESS;
 }
 
@@ -130,31 +135,31 @@ inline HcclResult ParseLegacyDeviceRoceMemDesc(const void* memDesc, EndpointDesc
 inline HcclResult ParseDeviceRoceMemDesc(
     const void* memDesc, uint32_t descLen, EndpointDesc& endpointDesc, std::string& rdmaBlob)
 {
-    HcclResult ret = HCCL_SUCCESS;
-    EXCEPTION_CATCH(ret = internal::ParseDeviceRoceMemDescImpl(memDesc, descLen, endpointDesc, rdmaBlob),
-        HCCL_ERROR("[RoceMemDescCodec] failed to parse device descriptor"); return HCCL_E_INTERNAL);
-    return ret;
+    try {
+        return internal::ParseDeviceRoceMemDescImpl(memDesc, descLen, endpointDesc, rdmaBlob);
+    } catch (const std::exception& e) {
+        HCCL_ERROR("[RoceMemDescCodec] failed to parse device descriptor, exception[%s]", e.what());
+        return HCCL_E_INTERNAL;
+    }
 }
 
 inline HcclResult ParseHostRoceMemDesc(const void* memDesc, uint32_t descLen, EndpointDesc& endpointDesc, uint64_t& pid,
     Hccl::ExchangeRdmaBufferDto& dto)
 {
-    HcclResult ret = HCCL_SUCCESS;
-    EXCEPTION_CATCH(
+    try {
         if (descLen == LEGACY_ROCE_RDMA_BLOB_SIZE + sizeof(EndpointDesc)) {
             EndpointDesc legacyEndpoint{};
             if (internal::ReadPod(memDesc, LEGACY_ROCE_RDMA_BLOB_SIZE, legacyEndpoint) == HCCL_SUCCESS
                 && legacyEndpoint.loc.locType == ENDPOINT_LOC_TYPE_DEVICE) {
-                ret = internal::ParseLegacyDeviceRoceMemDesc(memDesc, endpointDesc, dto);
                 pid = 0;
-            } else {
-                ret = ParseMemDesc(memDesc, descLen, endpointDesc, pid, dto);
+                return internal::ParseLegacyDeviceRoceMemDesc(memDesc, endpointDesc, dto);
             }
-        } else {
-            ret = ParseMemDesc(memDesc, descLen, endpointDesc, pid, dto);
-        },
-        HCCL_ERROR("[RoceMemDescCodec] failed to parse host descriptor"); return HCCL_E_INTERNAL);
-    return ret;
+        }
+        return ParseMemDesc(memDesc, descLen, endpointDesc, pid, dto);
+    } catch (const std::exception& e) {
+        HCCL_ERROR("[RoceMemDescCodec] failed to parse host descriptor, exception[%s]", e.what());
+        return HCCL_E_INTERNAL;
+    }
 }
 } // namespace hcomm
 

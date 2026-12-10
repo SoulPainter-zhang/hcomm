@@ -165,15 +165,23 @@ HcclResult BuildHybridExchange(
     hccl::MemMsg classifiedPayload{};
     hccl::MemMsg classifiedCompletion{};
     CHK_RET(ClassifyHybridMemoryPair(payloadMsg, completionMsg, classifiedPayload, classifiedCompletion));
-    CHK_PTR_NULL(dataNotify.addr);
-    CHK_PTR_NULL(notifySrc.addr);
+    hccl::MemMsg resolvedDataNotify = dataNotify;
+    hccl::MemMsg resolvedNotifySrc = notifySrc;
+    if (resolvedDataNotify.addr == nullptr) {
+        resolvedDataNotify = classifiedCompletion;
+        resolvedDataNotify.memType = hccl::MemType::DATA_NOTIFY_MEM;
+    }
+    if (resolvedNotifySrc.addr == nullptr) {
+        resolvedNotifySrc = classifiedCompletion;
+        resolvedNotifySrc.memType = hccl::MemType::NOTIFY_SRC_MEM;
+    }
     CHK_PRT_RET(atomicWrite != 0U, HCCL_ERROR("[HybridExchange] atomic write is unsupported"), HCCL_E_NOT_SUPPORT);
 
     out.clear();
     out.reserve(HYBRID_EXCHANGE_BODY_SIZE);
     CHK_RET(Append(qpNum, out));
-    CHK_RET(AppendMemMsg(dataNotify, out));
-    CHK_RET(AppendMemMsg(notifySrc, out));
+    CHK_RET(AppendMemMsg(resolvedDataNotify, out));
+    CHK_RET(AppendMemMsg(resolvedNotifySrc, out));
     CHK_RET(Append(atomicWrite, out));
     constexpr uint32_t deviceMemCount = 2U;
     constexpr uint32_t hostMemCount = 0U;

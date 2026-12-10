@@ -186,6 +186,9 @@ TEST_F(AicpuTsRoceRegedMemMgrTest, Ut_HostRoceMemDesc_Expect_ConvertToCanonicalL
     ASSERT_EQ(memcpy_s(desc.data() + desc.size() - sizeof(EndpointDesc) - sizeof(uint64_t),
                   sizeof(EndpointDesc), &ep, sizeof(ep)), EOK);
 
+    ASSERT_EQ(ROCE_DTO_FIXED_SIZE, 28U);
+    EXPECT_EQ(desc.size(), ROCE_DTO_FIXED_SIZE + std::string("payload").size() + sizeof(EndpointDesc)
+                               + sizeof(uint64_t));
     EndpointDesc parsedEp{};
     std::string blob;
     ASSERT_EQ(mgr.GetParamsFromMemDesc(desc.data(), static_cast<uint32_t>(desc.size()), parsedEp, blob), HCCL_SUCCESS);
@@ -209,10 +212,10 @@ TEST_F(AicpuTsRoceRegedMemMgrTest, Ut_HostRoceMemDesc_RejectInvalidStringLengthB
     AicpuTsRoceRegedMemMgr mgr(nullptr, nullptr);
     EndpointDesc ep{};
     ep.loc.locType = ENDPOINT_LOC_TYPE_HOST;
-    const uint32_t infoLen = UINT32_MAX;
-    std::vector<char> desc(24U + sizeof(EndpointDesc) + sizeof(uint64_t), 0);
+    const uint64_t infoLen = UINT64_MAX;
+    std::vector<char> desc(ROCE_DTO_FIXED_SIZE + sizeof(EndpointDesc) + sizeof(uint64_t), 0);
     ASSERT_EQ(memcpy_s(desc.data() + 20U, sizeof(infoLen), &infoLen, sizeof(infoLen)), EOK);
-    ASSERT_EQ(memcpy_s(desc.data() + 24U, sizeof(ep), &ep, sizeof(ep)), EOK);
+    ASSERT_EQ(memcpy_s(desc.data() + ROCE_DTO_FIXED_SIZE, sizeof(ep), &ep, sizeof(ep)), EOK);
     EndpointDesc parsedEp{};
     std::string blob;
     EXPECT_EQ(mgr.GetParamsFromMemDesc(desc.data(), static_cast<uint32_t>(desc.size()), parsedEp, blob), HCCL_E_PARA);
