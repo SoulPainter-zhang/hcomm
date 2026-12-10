@@ -20,8 +20,20 @@ set(MOCKCPP_PKG_PATH ${CANN_3RD_LIB_PATH}/${MOCKCPP_FILE})
 set(MOCKCPP_INSTALL_PATH ${CANN_3RD_LIB_PATH}/mockcpp)
 
 set(MOCKCPP_PATCH_FILE "mockcpp-2.7_py3.patch")
-set(MOCKCPP_PATCH_URL "https://gitcode.com/cann-src-third-party/mockcpp/releases/download/v2.7-h4/${MOCKCPP_PATCH_FILE}")
-set(MOCKCPP_PATCH_PATH ${CANN_3RD_LIB_PATH}/${MOCKCPP_PATCH_FILE})
+set(MOCKCPP_PATCH_SHA256 "600c0a263182b1f988e77bb907666d24a72d6ea624a52212d61750384745327d")
+set(MOCKCPP_PATCH_PATH ${HCOMM_DIR}/third_party/${MOCKCPP_PATCH_FILE})
+if(NOT EXISTS "${MOCKCPP_PATCH_PATH}")
+    set(MOCKCPP_PATCH_PATH ${CANN_3RD_LIB_PATH}/${MOCKCPP_PATCH_FILE})
+endif()
+if(NOT EXISTS "${MOCKCPP_PATCH_PATH}")
+    message(FATAL_ERROR
+        "Missing ${MOCKCPP_PATCH_FILE}; run scripts/download_3rd_party.sh before configuring UT/ST")
+endif()
+file(SHA256 "${MOCKCPP_PATCH_PATH}" MOCKCPP_PATCH_ACTUAL_SHA256)
+if(NOT MOCKCPP_PATCH_ACTUAL_SHA256 STREQUAL MOCKCPP_PATCH_SHA256)
+    message(FATAL_ERROR
+        "Invalid ${MOCKCPP_PATCH_PATH}: expected SHA256 ${MOCKCPP_PATCH_SHA256}, got ${MOCKCPP_PATCH_ACTUAL_SHA256}")
+endif()
 
 # mockcpp 需要使用 boost 库
 add_cann_third_party(boost)
@@ -57,14 +69,7 @@ message(STATUS "[ThirdParty] Found MockCpp: ${mockcpp_FOUND}")
 if(mockcpp_FOUND AND NOT FORCE_REBUILD_CANN_3RD)
     message(STATUS "[ThirdParty] MockCpp found in ${MOCKCPP_INSTALL_PATH}, and not force rebuild cann third_party")
 else()
-    # mockcpp 补丁
-    if(EXISTS ${MOCKCPP_PATCH_PATH})
-        message(STATUS "[ThirdParty] Found local mockcpp patch package: ${MOCKCPP_PATCH_PATH}")
-        set(MOCKCPP_PATCH_PROJECT_URL ${MOCKCPP_PATCH_PATH})
-    else()
-        message(STATUS "[ThirdParty] Downloading mockcpp patch from ${MOCKCPP_PATCH_URL}")
-        set(MOCKCPP_PATCH_PROJECT_URL ${MOCKCPP_PATCH_URL})
-    endif()
+    message(STATUS "[ThirdParty] Using verified mockcpp patch: ${MOCKCPP_PATCH_PATH}")
 
     if(EXISTS ${MOCKCPP_PKG_PATH})
         # 离线编译场景，优先使用已下载的包
@@ -93,18 +98,6 @@ else()
     )
 
     include(ExternalProject)
-    ExternalProject_Add(third_party_mockcpp_patch
-        URL ${MOCKCPP_PATCH_PROJECT_URL}
-        URL_HASH SHA256=600c0a263182b1f988e77bb907666d24a72d6ea624a52212d61750384745327d
-        TLS_VERIFY OFF
-        DOWNLOAD_NO_EXTRACT TRUE
-        DOWNLOAD_NO_PROGRESS TRUE
-        DOWNLOAD_DIR ${CANN_3RD_LIB_PATH}
-        PATCH_COMMAND ""
-        CONFIGURE_COMMAND ""
-        BUILD_COMMAND ""
-        INSTALL_COMMAND ""
-    )
     ExternalProject_Add(third_party_mockcpp
         URL ${MOCKCPP_PROJECT_URL}
         URL_HASH SHA256=73ab0a8b6d1052361c2cebd85e022c0396f928d2e077bf132790ae3be766f603
@@ -115,7 +108,7 @@ else()
         CONFIGURE_COMMAND ${CMAKE_COMMAND} ${MOCKCPP_OPTS} <SOURCE_DIR>
         BUILD_COMMAND $(MAKE)
         INSTALL_COMMAND $(MAKE) install
-        DEPENDS third_party_boost third_party_mockcpp_patch
+        DEPENDS third_party_boost
     )
 endif()
 

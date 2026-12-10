@@ -30,6 +30,13 @@ endif()
 set(HCOMM_UTILS_VERSION "9.2.0")
 set(HCOMM_UTILS_FILE "cann-hcomm-utils_${HCOMM_UTILS_VERSION}_linux-${HCOMM_UTILS_ARCH}.tar.gz")
 set(HCOMM_UTILS_URL "https://ascend-cann.obs.cn-north-4.myhuaweicloud.com/CANN/20260729_newest/${HCOMM_UTILS_FILE}")
+if(HCOMM_UTILS_ARCH MATCHES "^(aarch64|ARM64|arm64)$")
+    set(HCOMM_UTILS_URL_HASH "SHA256=f33f9bc5b6f6e2c74c8ac461a1f0e368219500ab9361cf63b73d1ac99567b3f3")
+elseif(HCOMM_UTILS_ARCH MATCHES "^(x86_64|AMD64|amd64)$")
+    set(HCOMM_UTILS_URL_HASH "SHA256=f2c6f5e8f4ba3561e39625f0773abb98b94923e31a7c20010959566aaacc29df")
+else()
+    message(FATAL_ERROR "Unsupported hcomm_utils architecture: ${HCOMM_UTILS_ARCH}")
+endif()
 
 find_library(TLS_ADP_LIBRARY
     NAMES libtls_adp.so
@@ -49,32 +56,18 @@ find_package_handle_standard_args(hcomm_utils
 if(hcomm_utils_FOUND AND NOT FORCE_REBUILD_CANN_3RD)
     message(STATUS "[ThirdParty] hcomm_utils found in ${TLS_ADP_LIBRARY}, and not force rebuild cann third_party")
 else()
-    file(GLOB HCOMM_UTILS_GLOB_PKG
-        ${CANN_3RD_LIB_PATH}/cann-hcomm-utils_*_linux-${HCOMM_UTILS_ARCH}.tar.gz
-    )
-    if(EXISTS ${HCOMM_UTILS_GLOB_PKG})
-        # 离线编译场景，优先使用已下载的包（忽略版本号）
-        message(STATUS "[ThirdParty] Found local hcomm_utils package (ignore version): ${HCOMM_UTILS_GLOB_PKG}")
-        set(HCOMM_UTILS_PROJECT_URL ${HCOMM_UTILS_GLOB_PKG})
-        set(HCOMM_UTILS_FULLPATH ${HCOMM_UTILS_GLOB_PKG})
-    elseif(EXISTS ${HCOMM_UTILS_PKG_PATH}/${HCOMM_UTILS_FILE})
-        # 离线编译场景，优先使用已下载的包
+    if(EXISTS "${CANN_3RD_LIB_PATH}/${HCOMM_UTILS_FILE}")
+        message(STATUS "[ThirdParty] Found local hcomm_utils package: ${CANN_3RD_LIB_PATH}/${HCOMM_UTILS_FILE}")
+        set(HCOMM_UTILS_PROJECT_URL "${CANN_3RD_LIB_PATH}/${HCOMM_UTILS_FILE}")
+        set(HCOMM_UTILS_FULLPATH "${CANN_3RD_LIB_PATH}/${HCOMM_UTILS_FILE}")
+    elseif(EXISTS "${HCOMM_UTILS_PKG_PATH}/${HCOMM_UTILS_FILE}")
         message(STATUS "[ThirdParty] Found local hcomm_utils package: ${HCOMM_UTILS_PKG_PATH}/${HCOMM_UTILS_FILE}")
-        set(HCOMM_UTILS_PROJECT_URL ${HCOMM_UTILS_PKG_PATH}/${HCOMM_UTILS_FILE})
-        set(HCOMM_UTILS_FULLPATH ${HCOMM_UTILS_PKG_PATH}/${HCOMM_UTILS_FILE})
+        set(HCOMM_UTILS_PROJECT_URL "${HCOMM_UTILS_PKG_PATH}/${HCOMM_UTILS_FILE}")
+        set(HCOMM_UTILS_FULLPATH "${HCOMM_UTILS_PKG_PATH}/${HCOMM_UTILS_FILE}")
     else()
-        # 下载并解压
         message(STATUS "[ThirdParty] Downloading hcomm_utils from ${HCOMM_UTILS_URL}")
-        set(HCOMM_UTILS_PROJECT_URL ${HCOMM_UTILS_URL})
-        set(HCOMM_UTILS_FULLPATH ${HCOMM_UTILS_PKG_PATH}/${HCOMM_UTILS_FILE})
-    endif()
-
-    if(EXISTS ${HCOMM_UTILS_GLOB_PKG})
-        set(HCOMM_UTILS_URL_HASH "")    # 忽略版本号，不校验哈希值
-    elseif(HCOMM_UTILS_ARCH MATCHES "aarch64|ARM64|arm64")
-        set(HCOMM_UTILS_URL_HASH "SHA256=f33f9bc5b6f6e2c74c8ac461a1f0e368219500ab9361cf63b73d1ac99567b3f3")
-    else()
-        set(HCOMM_UTILS_URL_HASH "SHA256=f2c6f5e8f4ba3561e39625f0773abb98b94923e31a7c20010959566aaacc29df")
+        set(HCOMM_UTILS_PROJECT_URL "${HCOMM_UTILS_URL}")
+        set(HCOMM_UTILS_FULLPATH "${HCOMM_UTILS_PKG_PATH}/${HCOMM_UTILS_FILE}")
     endif()
 
     include(ExternalProject)

@@ -16,6 +16,7 @@
 - cmake >= 3.16.0
 - pkg-config >= 0.29.1（用于编译rdma-core）
 - patch >= 2.7.0（用于应用补丁文件）
+- curl（用于准备第三方依赖缓存）
 - ccache（可选，用于提高增量编译速度）
 - lcov（可选，用于生成UT/ST覆盖率报告）
 
@@ -113,12 +114,25 @@ bash build.sh --pkg
 bash build.sh --pkg --full
 ```
 
-编译时会自动下载[开源第三方软件依赖](#开源第三方软件依赖)中列出的依赖包。如果编译环境无法访问网络，您需要在联网环境中下载上述依赖压缩包，手动上传至编译环境，并通过 `--cann_3rd_lib_path` 参数指定依赖包的存放路径。
+编译需要[开源第三方软件依赖](#开源第三方软件依赖)中列出的依赖包。建议在任何编译或测试命令前，先执行以下命令一次，准备产品包和 UT/ST 所需的完整缓存。脚本会逐个校验固定版本的 SHA256，并复用已有缓存；校验失败或空文件会重新下载，不会作为有效依赖使用。
 
 ```shell
-# 指定依赖包存放路径，默认为：./third_party
-bash build.sh --cann_3rd_lib_path={your_3rd_party_path}
+# 默认准备到 ./third_party，也可通过 --3rd_party=<path> 指定其他目录
+bash scripts/download_3rd_party.sh --3rd_party="$(pwd)/third_party"
+bash build.sh --pkg --full --cann_3rd_lib_path="$(pwd)/third_party"
 ```
+
+离线构建时，在相同 CPU 架构（`x86_64` 或 `aarch64`）的联网机器上执行上述准备命令，将整个依赖缓存目录复制到离线机器，再将其传给 `--cann_3rd_lib_path`。缓存已包含 json、hcomm-utils、CANN cmake、UT/ST 依赖及所需补丁，其中 mockcpp Python 3 补丁也随源码仓提供。不要只复制 `pkg` 子目录。
+
+```shell
+# 离线机器：{your_3rd_party_path} 是完整缓存目录
+bash scripts/download_3rd_party.sh --3rd_party={your_3rd_party_path}
+bash build.sh --pkg --full --cann_3rd_lib_path={your_3rd_party_path}
+bash build.sh --ut --noexec --cann_3rd_lib_path={your_3rd_party_path}
+bash build.sh --st --noexec --cann_3rd_lib_path={your_3rd_party_path}
+```
+
+第二步离线校验不需要访问网络。若准备脚本需要下载文件，说明缓存不完整、架构不匹配或文件校验失败，应先补齐缓存，不要依赖构建过程中临时下载。
 
 编译完成后，会在`./build_out`目录下生成 `cann-hcomm_<version>_linux-<arch>.run` 软件包。
 

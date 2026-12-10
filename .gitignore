@@ -24,7 +24,8 @@
 /build_ut/
 /build_st/
 /build_out/
-/third_party/
+/third_party/*
+!/third_party/mockcpp-2.7_py3.patch
 
 # Python
 __pycache__/
