@@ -358,28 +358,55 @@ HcclResult
 HrtRaQpConnectAsync(QpHandle handle, const SocketHandle sockHandle, std::function<bool()> needStop, u32 timeout)
 {
     s32 ret = 0;
+    u64 retryCount = 0;
     auto startTime = chrono::steady_clock::now();
+    auto lastLogTime = startTime;
     const chrono::seconds timeoutSec = chrono::seconds(timeout > 0 ? timeout : GetExternalInputHcclLinkTimeOut());
+    HCCL_INFO(
+        "[QpConnectAsync][stage=Enter] qpHandle[%p], fdHandle[%p], timeout[%lld]s.", handle, sockHandle,
+        static_cast<long long>(timeoutSec.count()));
     while (true) {
-        CHK_PRT_RET(needStop(), HCCL_ERROR("Terminating operation due to external request"), HCCL_E_INTERNAL);
+        CHK_PRT_RET(
+            needStop(),
+            HCCL_ERROR(
+                "[QpConnectAsync][stage=Cancelled] qpHandle[%p], fdHandle[%p], retryCount[%llu].", handle, sockHandle,
+                static_cast<unsigned long long>(retryCount)),
+            HCCL_E_INTERNAL);
 
         ret = DlRaFunction::GetInstance().dlRaQpConnectAsync(handle, sockHandle);
+        const auto now = chrono::steady_clock::now();
+        const auto elapsedMs = chrono::duration_cast<chrono::milliseconds>(now - startTime).count();
+        if (retryCount == 0 || now - lastLogTime >= chrono::seconds(10)) {
+            HCCL_INFO(
+                "[QpConnectAsync][stage=DriverReturn] qpHandle[%p], fdHandle[%p], ret[%d], retryCount[%llu], "
+                "elapsedMs[%lld].",
+                handle, sockHandle, ret, static_cast<unsigned long long>(retryCount),
+                static_cast<long long>(elapsedMs));
+            lastLogTime = now;
+        }
         if (ret == 0) {
-            break; // 成功跳出
+            HCCL_INFO(
+                "[QpConnectAsync][stage=Complete] qpHandle[%p], fdHandle[%p], retryCount[%llu], elapsedMs[%lld].",
+                handle, sockHandle, static_cast<unsigned long long>(retryCount), static_cast<long long>(elapsedMs));
+            break;
         } else if (ret == SOCK_EAGAIN) {
-            bool bTimeout = ((chrono::steady_clock::now() - startTime) >= timeoutSec);
+            bool bTimeout = (now - startTime) >= timeoutSec;
             CHK_PRT_RET(
                 bTimeout,
                 HCCL_ERROR(
                     "[ConnectAsync][RaQp]errNo[0x%016llx] ra qp connect async "
-                    "timeout[%lld s]. return[%d].",
-                    HCCL_ERROR_CODE(HCCL_E_NETWORK), timeoutSec, ret),
+                    "timeout[%lld s]. return[%d], qpHandle[%p], fdHandle[%p], retryCount[%llu].",
+                    HCCL_ERROR_CODE(HCCL_E_NETWORK), static_cast<long long>(timeoutSec.count()), ret, handle,
+                    sockHandle, static_cast<unsigned long long>(retryCount)),
                 HCCL_E_NETWORK);
+            retryCount++;
             SaluSleep(ONE_MILLISECOND_OF_USLEEP);
         } else {
             HCCL_ERROR(
-                "[ConnectAsync][RaQp]errNo[0x%016llx] ra qp connect async fail. return[%d]",
-                HCCL_ERROR_CODE(HCCL_E_NETWORK), ret);
+                "[ConnectAsync][RaQp]errNo[0x%016llx] ra qp connect async fail. return[%d], qpHandle[%p], "
+                "fdHandle[%p], retryCount[%llu], elapsedMs[%lld].",
+                HCCL_ERROR_CODE(HCCL_E_NETWORK), ret, handle, sockHandle, static_cast<unsigned long long>(retryCount),
+                static_cast<long long>(elapsedMs));
             return HCCL_E_NETWORK; // 非ra限速场景错误，不轮询，直接退出
         }
     }

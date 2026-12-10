@@ -342,10 +342,12 @@ HcclResult TransportIbverbs::FillExchangeDataTotalSize()
 HcclResult TransportIbverbs::ConstructExchangeForSend()
 {
     if (isHybridMode_) {
-        CHK_PRT_RET(!machinePara_.useRegisteredMemsForHybrid || machinePara_.hybridRegisteredMems.size() != 2U,
+        CHK_PRT_RET(
+            !machinePara_.useRegisteredMemsForHybrid || machinePara_.hybridRegisteredMems.size() != 2U,
             HCCL_ERROR("[TransportIbverbs] Hybrid requires payload and completion MRs"), HCCL_E_PARA);
-        return hcomm::BuildHybridExchange(1U, memMsg_[DATA_NOTIFY_MEM], memMsg_[NOTIFY_SRC_MEM], 0U,
-            machinePara_.hybridRegisteredMems[0], machinePara_.hybridRegisteredMems[1], exchangeDataForSend_);
+        return hcomm::BuildHybridExchange(
+            1U, memMsg_[DATA_NOTIFY_MEM], memMsg_[NOTIFY_SRC_MEM], 0U, machinePara_.hybridRegisteredMems[0],
+            machinePara_.hybridRegisteredMems[1], exchangeDataForSend_);
     }
     exchangeDataForSend_.resize(exchangeDataTotalSize_);
     u8* exchangeDataPtr = exchangeDataForSend_.data();
@@ -470,10 +472,11 @@ HcclResult TransportIbverbs::ParseReceivedExchangeData()
         MemMsg payload{};
         MemMsg completion{};
         uint8_t atomicWrite = 0U;
-        CHK_RET(hcomm::ParseHybridExchange(exchangeDataForRecv_.data(), exchangeDataForRecv_.size(),
-            remoteMemMsg_[DATA_NOTIFY_MEM], remoteMemMsg_[NOTIFY_SRC_MEM], atomicWrite, payload, completion));
-        CHK_PRT_RET(atomicWrite != 0U, HCCL_ERROR("[TransportIbverbs] Hybrid atomic write is unsupported"),
-            HCCL_E_NOT_SUPPORT);
+        CHK_RET(hcomm::ParseHybridExchange(
+            exchangeDataForRecv_.data(), exchangeDataForRecv_.size(), remoteMemMsg_[DATA_NOTIFY_MEM],
+            remoteMemMsg_[NOTIFY_SRC_MEM], atomicWrite, payload, completion));
+        CHK_PRT_RET(
+            atomicWrite != 0U, HCCL_ERROR("[TransportIbverbs] Hybrid atomic write is unsupported"), HCCL_E_NOT_SUPPORT);
         remoteDataNotifyMsg_ = remoteMemMsg_[DATA_NOTIFY_MEM];
         remoteUserDeviceMemMsg_ = {payload, completion};
         remoteUserHostMemMsg_.clear();
@@ -764,9 +767,10 @@ HcclResult TransportIbverbs::CreateSingleQp(s32 qpMode) // 根据socket个数创
 {
     u32 socketNum = 1;
     if (machinePara_.useRegisteredMemsForHybrid) {
-        CHK_PRT_RET(machinePara_.sockets.size() != 1U,
-            HCCL_ERROR("[TransportIbverbs] Hybrid requires exactly one data socket, actual[%zu]",
-                machinePara_.sockets.size()),
+        CHK_PRT_RET(
+            machinePara_.sockets.size() != 1U,
+            HCCL_ERROR(
+                "[TransportIbverbs] Hybrid requires exactly one data socket, actual[%zu]", machinePara_.sockets.size()),
             HCCL_E_NOT_SUPPORT);
     } else {
         // A3 aicpu图模式只使用1个qp，qp深度为socketNum*128，最大不超过32K
@@ -856,7 +860,8 @@ HcclResult TransportIbverbs::CreateQp()
     s32 qpMode = GetQpMode();
     HCCL_DEBUG("[TransportIbverbs][CreateQp] QpMode[%u]", qpMode);
     CHK_RET(CreateSingleQp(qpMode));
-    CHK_PRT_RET(machinePara_.useRegisteredMemsForHybrid && combineQpHandles_.size() != 1U,
+    CHK_PRT_RET(
+        machinePara_.useRegisteredMemsForHybrid && combineQpHandles_.size() != 1U,
         HCCL_ERROR("[TransportIbverbs] Hybrid requires exactly one QP, actual[%zu]", combineQpHandles_.size()),
         HCCL_E_NOT_SUPPORT);
     if (UseMultiQp()) {
@@ -885,17 +890,26 @@ HcclResult TransportIbverbs::InitQpConnect()
     HCCL_DEBUG("[TransportIbverbs] resource create done exchangeDataTotalSize_[%llu]", exchangeDataTotalSize_);
 
     if (isHybridMode_) {
-        hcomm::HybridExchangeHeader header{hcomm::HYBRID_EXCHANGE_MAGIC, hcomm::HYBRID_EXCHANGE_VERSION,
-            sizeof(hcomm::HybridExchangeHeader), static_cast<uint32_t>(exchangeDataForSend_.size()), 0U};
+        hcomm::HybridExchangeHeader header{
+            hcomm::HYBRID_EXCHANGE_MAGIC, hcomm::HYBRID_EXCHANGE_VERSION, sizeof(hcomm::HybridExchangeHeader),
+            static_cast<uint32_t>(exchangeDataForSend_.size()), 0U};
+        HCCL_INFO("[HybridDevice][stage=SendHeader] begin, len[%zu].", sizeof(header));
         CHK_RET(defaultSocket_->Send(&header, sizeof(header)));
+        HCCL_INFO("[HybridDevice][stage=SendHeader] complete, len[%zu].", sizeof(header));
         hcomm::HybridExchangeHeader remoteHeader{};
+        HCCL_INFO("[HybridDevice][stage=RecvHeader] begin, len[%zu].", sizeof(remoteHeader));
         CHK_RET(defaultSocket_->Recv(&remoteHeader, sizeof(remoteHeader)));
-        CHK_PRT_RET(!hcomm::ParseHybridExchangeHeader(
-                        reinterpret_cast<uint8_t*>(&remoteHeader), sizeof(remoteHeader)),
+        HCCL_INFO("[HybridDevice][stage=RecvHeader] complete, len[%zu].", sizeof(remoteHeader));
+        CHK_PRT_RET(
+            !hcomm::ParseHybridExchangeHeader(reinterpret_cast<uint8_t*>(&remoteHeader), sizeof(remoteHeader)),
             HCCL_ERROR("[TransportIbverbs] invalid Hybrid exchange header"), HCCL_E_PARA);
+        HCCL_INFO("[HybridDevice][stage=SendBody] begin, len[%zu].", exchangeDataForSend_.size());
         CHK_RET(defaultSocket_->Send(exchangeDataForSend_.data(), exchangeDataForSend_.size()));
+        HCCL_INFO("[HybridDevice][stage=SendBody] complete, len[%zu].", exchangeDataForSend_.size());
         exchangeDataForRecv_.resize(remoteHeader.bodySize);
+        HCCL_INFO("[HybridDevice][stage=RecvBody] begin, len[%zu].", exchangeDataForRecv_.size());
         CHK_RET(defaultSocket_->Recv(exchangeDataForRecv_.data(), exchangeDataForRecv_.size()));
+        HCCL_INFO("[HybridDevice][stage=RecvBody] complete, len[%zu].", exchangeDataForRecv_.size());
     } else {
         HcclResult ret = defaultSocket_->Send(exchangeDataForSend_.data(), exchangeDataTotalSize_);
         CHK_PRT_RET(
@@ -931,29 +945,60 @@ HcclResult TransportIbverbs::ConnectSingleQp(std::function<bool()> needStop)
 {
     // QP建链
     for (u32 i = 0; i < combineQpHandles_.size(); i++) {
-        CHK_RET(HrtRaQpConnectAsync(combineQpHandles_[i].qpHandle, machinePara_.sockets[i]->GetFdHandle(), needStop));
+        const auto qpHandle = combineQpHandles_[i].qpHandle;
+        const auto fdHandle = machinePara_.sockets[i]->GetFdHandle();
+        const auto connectStartTime = std::chrono::steady_clock::now();
+        if (machinePara_.useRegisteredMemsForHybrid) {
+            HCCL_INFO(
+                "[HybridDevice][stage=ConnectAsync] begin, index[%u], qpHandle[%p], fdHandle[%p].", i, qpHandle,
+                fdHandle);
+        }
+        const HcclResult connectRet = HrtRaQpConnectAsync(qpHandle, fdHandle, needStop);
+        if (machinePara_.useRegisteredMemsForHybrid) {
+            HCCL_INFO(
+                "[HybridDevice][stage=ConnectAsync] end, index[%u], qpHandle[%p], fdHandle[%p], ret[%d], "
+                "elapsedMs[%lld].",
+                i, qpHandle, fdHandle, connectRet,
+                static_cast<long long>(std::chrono::duration_cast<std::chrono::milliseconds>(
+                                           std::chrono::steady_clock::now() - connectStartTime)
+                                           .count()));
+        }
+        CHK_RET(connectRet);
     }
     // 查询QP建链是否成功
     s32 qpStatus = 0;
     s32 raRet = 0;
     auto startTime = std::chrono::steady_clock::now();
-    HCCL_INFO("In link ibv, waiting for qp status ready...");
+    auto lastStatusLogTime = startTime;
+    if (machinePara_.useRegisteredMemsForHybrid) {
+        HCCL_INFO("[HybridDevice][stage=QpStatus] waiting, qpCount[%zu].", combineQpHandles_.size());
+    } else {
+        HCCL_INFO("In link ibv, waiting for qp status ready...");
+    }
     for (u32 i = 0; i < combineQpHandles_.size(); i++) {
         while (true) {
             CHK_PRT_RET(needStop(), HCCL_ERROR("Terminating operation due to external request"), HCCL_E_INTERNAL);
 
             if ((std::chrono::steady_clock::now() - startTime) >= timeout_) {
-                HCCL_ERROR("[Connect][Qp]get qp status timeout_=[%lld ms], qp_status=[%d]", timeout_, qpStatus);
+                HCCL_ERROR(
+                    "[Connect][Qp]get qp status timeout_=[%lld ms], qp_status=[%d], raRet[%d], index[%u]", timeout_,
+                    qpStatus, raRet, i);
                 return HCCL_E_TIMEOUT;
             }
             raRet = hrtGetRaQpStatus(combineQpHandles_[i].qpHandle, &qpStatus);
+            const auto now = std::chrono::steady_clock::now();
             if ((raRet == 0) && (qpStatus == 1)) { // 为1时，qp 建链成功
                 HCCL_INFO("In link ibv, %u of %u QP get status success.", (i + 1), combineQpHandles_.size());
                 break;
-            } else {
-                // qp建链需要时间，获取qp状态直至超时
-                SaluSleep(WAIT_US_COUNT);
             }
+            if (machinePara_.useRegisteredMemsForHybrid && now - lastStatusLogTime >= std::chrono::seconds(10)) {
+                HCCL_WARNING(
+                    "[HybridDevice][stage=QpStatus] pending, index[%u], qpHandle[%p], raRet[%d], qpStatus[%d].", i,
+                    combineQpHandles_[i].qpHandle, raRet, qpStatus);
+                lastStatusLogTime = now;
+            }
+            // qp建链需要时间，获取qp状态直至超时
+            SaluSleep(WAIT_US_COUNT);
         }
     }
     return HCCL_SUCCESS;
@@ -3013,7 +3058,8 @@ HcclResult TransportIbverbs::ExchangeCapabilityHybrid()
     CHK_RET(defaultSocket_->Send(&localCap, sizeof(localCap)));
     RoCECapability remoteCap{};
     CHK_RET(defaultSocket_->Recv(&remoteCap, sizeof(remoteCap)));
-    CHK_PRT_RET(!remoteCap.Validate() || !remoteCap.SupportsHybrid()
+    CHK_PRT_RET(
+        !remoteCap.Validate() || !remoteCap.SupportsHybrid()
             || remoteCap.commStack != CommStackType::COMM_STACK_HOST_CPU_ROCE
             || remoteCap.nicDeploy != NICDeployment::NIC_DEPLOYMENT_HOST,
         HCCL_ERROR("[TransportIbverbs] peer lacks Host/Device Hybrid v2 support"), HCCL_E_NOT_SUPPORT);

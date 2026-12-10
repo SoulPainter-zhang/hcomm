@@ -347,7 +347,11 @@ HcclResult HostCpuRoceChannel::GetStatus(ChannelStatus& status)
             // modify完就不需要再轮询状态了，直接向下走准备Rqe的流程。
             [[fallthrough]];
         case RdmaStatus::QP_MODIFIED:
-            CHK_RET(SyncAfterModifyQp());
+            if (!isHybridMode_) {
+                CHK_RET(SyncAfterModifyQp());
+            } else {
+                HCCL_INFO("[HybridQp][stage=Ready] QP status ready; the Device transport has no QP sync byte.");
+            }
             // Prepare Rqes
             if (!isHybridMode_) {
                 for (uint32_t i = 0; i < SEND_RQE_COUNT; ++i) {
@@ -783,7 +787,8 @@ hccl::MemType HostCpuRoceChannel::NotifyIdToMemtypeHybird(uint32_t remoteNotifyI
 
 HcclResult HostCpuRoceChannel::BuildNotifyWrHybird(const uint32_t remoteNotifyIdx, struct ibv_send_wr& notifRecordWr)
 {
-    CHK_PRT_RET(remoteNotifyIdx > 1U,
+    CHK_PRT_RET(
+        remoteNotifyIdx > 1U,
         HCCL_ERROR("[HostCpuRoceChannel::%s] unsupported notify index[%u]", __func__, remoteNotifyIdx), HCCL_E_PARA);
     hccl::MemType type = NotifyIdToMemtypeHybird(remoteNotifyIdx);
     CHK_PTR_NULL(notifRecordWr.sg_list);
@@ -1304,8 +1309,7 @@ HcclResult HostCpuRoceChannel::FindLocalBuffer(const uint64_t addr, const uint64
         }
     }
     HCCL_ERROR(
-        "[HostCpuRoceChannel::%s] FAIL. Cannot find target buffer addr[0x%llx], len[0x%llx].",
-        __func__, addr, len);
+        "[HostCpuRoceChannel::%s] FAIL. Cannot find target buffer addr[0x%llx], len[0x%llx].", __func__, addr, len);
     return HCCL_E_NOT_FOUND;
 }
 
@@ -1322,8 +1326,7 @@ HcclResult HostCpuRoceChannel::FindRemoteBuffer(const uint64_t addr, const uint6
         }
     }
     HCCL_ERROR(
-        "[HostCpuRoceChannel::%s] FAIL. Cannot find target buffer addr[0x%llx], len[0x%llx].",
-        __func__, addr, len);
+        "[HostCpuRoceChannel::%s] FAIL. Cannot find target buffer addr[0x%llx], len[0x%llx].", __func__, addr, len);
     return HCCL_E_NOT_FOUND;
 }
 
@@ -1471,37 +1474,41 @@ HcclResult HostCpuRoceChannel::Clean() { return HCCL_SUCCESS; }
 
 HcclResult HostCpuRoceChannel::Resume() { return HCCL_SUCCESS; }
 
-constexpr u32 DEFAULT_LOCAL_NOTIFY_ACCESS
-    = IBV_ACCESS_LOCAL_WRITE | IBV_ACCESS_REMOTE_WRITE | IBV_ACCESS_REMOTE_READ;
+constexpr u32 DEFAULT_LOCAL_NOTIFY_ACCESS = IBV_ACCESS_LOCAL_WRITE | IBV_ACCESS_REMOTE_WRITE | IBV_ACCESS_REMOTE_READ;
 constexpr u32 DEFAULT_LOCAL_NOTIFY_SIZE = 4;
 HcclResult HostCpuRoceChannel::CreateNotifyHybird(hccl::MemType notifyType, uint32_t notifyId)
 {
     const uint32_t type = static_cast<uint32_t>(notifyType);
-    HCCL_INFO("[HybridHost][stage=CreateNotify] begin, type=%u, notifyId=%u, size=%u",
-        type, notifyId, DEFAULT_LOCAL_NOTIFY_SIZE);
-    CHK_PRT_RET(type >= static_cast<uint32_t>(hccl::MEM_TYPE_RESERVED),
+    HCCL_INFO(
+        "[HybridHost][stage=CreateNotify] begin, type=%u, notifyId=%u, size=%u", type, notifyId,
+        DEFAULT_LOCAL_NOTIFY_SIZE);
+    CHK_PRT_RET(
+        type >= static_cast<uint32_t>(hccl::MEM_TYPE_RESERVED),
         HCCL_ERROR("[HostCpuRoceChannel::CreateNotifyHybird] invalid notify type=%u", type), HCCL_E_PARA);
-    CHK_PRT_RET(hybridNotifyMrs_[type] != nullptr || hybridNotifyValues_[type] != nullptr,
+    CHK_PRT_RET(
+        hybridNotifyMrs_[type] != nullptr || hybridNotifyValues_[type] != nullptr,
         HCCL_ERROR("[HostCpuRoceChannel::CreateNotifyHybird] notify type=%u already exists", type), HCCL_E_PARA);
     localNotifyAccess_ = DEFAULT_LOCAL_NOTIFY_ACCESS;
     localNotifySize_ = DEFAULT_LOCAL_NOTIFY_SIZE;
-    CHK_PRT_RET(connections_.size() != 1U || connections_[0] == nullptr,
+    CHK_PRT_RET(
+        connections_.size() != 1U || connections_[0] == nullptr,
         HCCL_ERROR("[HostCpuRoceChannel::CreateNotifyHybird] exactly one valid connection is required"),
         HCCL_E_INTERNAL);
     const auto qpInfo = connections_[0]->GetQpInfo();
-    CHK_PRT_RET(qpInfo.qp == nullptr || qpInfo.qp->pd == nullptr,
+    CHK_PRT_RET(
+        qpInfo.qp == nullptr || qpInfo.qp->pd == nullptr,
         HCCL_ERROR("[HostCpuRoceChannel::CreateNotifyHybird] QP or PD is null"), HCCL_E_INTERNAL);
 
     std::unique_ptr<std::atomic<uint32_t>> notifyValue(new (std::nothrow) std::atomic<uint32_t>(0U));
     CHK_PTR_NULL(notifyValue);
     errno = 0;
-    HCCL_INFO("[HybridHost][stage=IbvRegMr] begin, type=%u, pd=%p, size=%u",
-        type, qpInfo.qp->pd, localNotifySize_);
+    HCCL_INFO("[HybridHost][stage=IbvRegMr] begin, type=%u, pd=%p, size=%u", type, qpInfo.qp->pd, localNotifySize_);
     ibv_mr* mr = IbvRegMr(qpInfo.qp->pd, notifyValue.get(), localNotifySize_, localNotifyAccess_);
     HCCL_INFO("[HybridHost][stage=IbvRegMr] end, type=%u, mr=%p, errno=%d", type, mr, errno);
-    CHK_PRT_RET(mr == nullptr,
-        HCCL_ERROR("[HostCpuRoceChannel::CreateNotifyHybird] ibv_reg_mr failed, errno=%d, size=%u", errno,
-            localNotifySize_),
+    CHK_PRT_RET(
+        mr == nullptr,
+        HCCL_ERROR(
+            "[HostCpuRoceChannel::CreateNotifyHybird] ibv_reg_mr failed, errno=%d, size=%u", errno, localNotifySize_),
         HCCL_E_MEMORY);
 
     hybridNotifyMrs_[notifyType] = mr;
@@ -1532,9 +1539,9 @@ HcclResult
 HostCpuRoceChannel::CreateNotifyBufferHybird(hccl::MemType notifyType, uint32_t notifyId, u8*& data, u64& size)
 {
     CHK_PTR_NULL(data);
-    CHK_PRT_RET(size < sizeof(hccl::MemMsg),
-        HCCL_ERROR("[HostCpuRoceChannel::CreateNotifyBufferHybird] insufficient buffer, size=%llu", size),
-        HCCL_E_PARA);
+    CHK_PRT_RET(
+        size < sizeof(hccl::MemMsg),
+        HCCL_ERROR("[HostCpuRoceChannel::CreateNotifyBufferHybird] insufficient buffer, size=%llu", size), HCCL_E_PARA);
     if (CreateNotifyHybird(notifyType, notifyId) != HCCL_SUCCESS) {
         HCCL_ERROR("[HostCpuRoceChannel::CreateNotifyBufferHybird]Create host notify buffer fail, type=%d", notifyType);
         return HCCL_E_MEMORY;
@@ -1558,21 +1565,25 @@ HcclResult HostCpuRoceChannel::ExchangeCapability()
     localCap.InitDefaults();
     localCap.nicDeploy = NICDeployment::NIC_DEPLOYMENT_HOST;
     localCap.commStack = CommStackType::COMM_STACK_HOST_CPU_ROCE;
-    CHK_PRT_RET(!socket_->Send(&localCap, sizeof(localCap)),
+    CHK_PRT_RET(
+        !socket_->Send(&localCap, sizeof(localCap)),
         HCCL_ERROR("[HostCpuRoceChannel::%s] Send capability failed", __func__), HCCL_E_NETWORK);
 
     RoCECapability recvCap{};
-    CHK_PRT_RET(!socket_->Recv(&recvCap, sizeof(recvCap)),
+    CHK_PRT_RET(
+        !socket_->Recv(&recvCap, sizeof(recvCap)),
         HCCL_ERROR("[HostCpuRoceChannel::%s] Recv capability failed", __func__), HCCL_E_NETWORK);
-    CHK_PRT_RET(!remoteCap_.Deserialize(ReinterpretAs<uint8_t*>(&recvCap), sizeof(recvCap)) || !remoteCap_.Validate(),
+    CHK_PRT_RET(
+        !remoteCap_.Deserialize(ReinterpretAs<uint8_t*>(&recvCap), sizeof(recvCap)) || !remoteCap_.Validate(),
         HCCL_ERROR("[HostCpuRoceChannel::%s] invalid peer capability", __func__), HCCL_E_PARA);
-    CHK_PRT_RET(!remoteCap_.SupportsHybrid()
-            || remoteCap_.commStack != CommStackType::COMM_STACK_TRANSPORT_IBVERBS
+    CHK_PRT_RET(
+        !remoteCap_.SupportsHybrid() || remoteCap_.commStack != CommStackType::COMM_STACK_TRANSPORT_IBVERBS
             || remoteCap_.nicDeploy != NICDeployment::NIC_DEPLOYMENT_DEVICE,
         HCCL_ERROR("[HostCpuRoceChannel::%s] peer lacks Host/Device Hybrid support", __func__), HCCL_E_NOT_SUPPORT);
-    CHK_PRT_RET(connections_.size() != 1U,
-        HCCL_ERROR("[HostCpuRoceChannel::%s] Hybrid requires exactly one QP, actual[%zu]", __func__,
-            connections_.size()),
+    CHK_PRT_RET(
+        connections_.size() != 1U,
+        HCCL_ERROR(
+            "[HostCpuRoceChannel::%s] Hybrid requires exactly one QP, actual[%zu]", __func__, connections_.size()),
         HCCL_E_NOT_SUPPORT);
     isHybridMode_ = true;
     return HCCL_SUCCESS;
@@ -1582,7 +1593,8 @@ HcclResult HostCpuRoceChannel::RegisterUserMemHybird()
 {
     constexpr const char* COMPLETION_TAG = "_hixl_builtin_host_trans_flag";
     HCCL_INFO("[HybridHost][stage=RegisterUserMem] begin, registeredMrCount=%zu", localRmaBuffers_.size());
-    CHK_PRT_RET(localRmaBuffers_.size() != 2U,
+    CHK_PRT_RET(
+        localRmaBuffers_.size() != 2U,
         HCCL_ERROR("[HostCpuRoceChannel::%s] exactly payload and completion MRs are required", __func__), HCCL_E_PARA);
     Hccl::LocalRdmaRmaBuffer* payload = nullptr;
     Hccl::LocalRdmaRmaBuffer* completion = nullptr;
@@ -1591,16 +1603,19 @@ HcclResult HostCpuRoceChannel::RegisterUserMemHybird()
         const Hccl::Buffer* desc = buffer->GetBuf();
         CHK_PTR_NULL(desc);
         if (desc->GetMemInfo() != COMPLETION_TAG) {
-            CHK_PRT_RET(payload != nullptr,
-                HCCL_ERROR("[HostCpuRoceChannel::%s] multiple payload MRs found", __func__), HCCL_E_PARA);
+            CHK_PRT_RET(
+                payload != nullptr, HCCL_ERROR("[HostCpuRoceChannel::%s] multiple payload MRs found", __func__),
+                HCCL_E_PARA);
             payload = buffer;
             continue;
         }
-        CHK_PRT_RET(completion != nullptr,
-            HCCL_ERROR("[HostCpuRoceChannel::%s] multiple completion MRs found", __func__), HCCL_E_PARA);
+        CHK_PRT_RET(
+            completion != nullptr, HCCL_ERROR("[HostCpuRoceChannel::%s] multiple completion MRs found", __func__),
+            HCCL_E_PARA);
         completion = buffer;
     }
-    CHK_PRT_RET(payload == nullptr || completion == nullptr || completion->GetSize() < HYBRID_COMPLETION_SIZE,
+    CHK_PRT_RET(
+        payload == nullptr || completion == nullptr || completion->GetSize() < HYBRID_COMPLETION_SIZE,
         HCCL_ERROR("[HostCpuRoceChannel::%s] valid payload and tagged completion MRs are required", __func__),
         HCCL_E_PARA);
     std::array<hccl::MemMsg, 2U> mems{};
@@ -1612,8 +1627,8 @@ HcclResult HostCpuRoceChannel::RegisterUserMemHybird()
         mems[i].len = i == 0U ? buffers[i]->GetSize() : HYBRID_COMPLETION_SIZE;
         mems[i].notifyId = INVALID_DPU_NOTIFY_ID;
     }
-    const HcclResult ret = ClassifyHybridMemoryPair(mems[0], mems[1], localMemMsg_[hccl::USER_INPUT_MEM],
-        localMemMsg_[hccl::USER_OUTPUT_MEM]);
+    const HcclResult ret = ClassifyHybridMemoryPair(
+        mems[0], mems[1], localMemMsg_[hccl::USER_INPUT_MEM], localMemMsg_[hccl::USER_OUTPUT_MEM]);
     if (ret == HCCL_SUCCESS) {
         HCCL_INFO("[HybridHost][stage=RegisterUserMem] complete");
     }
@@ -1652,8 +1667,9 @@ HcclResult HostCpuRoceChannel::BuildExchangeDataHybird()
         mems[i].key = mem.lkey;
     }
     HCCL_INFO("[HybridHost][stage=BuildHybridExchange] begin");
-    const HcclResult ret = BuildHybridExchange(1U, localMemMsg_[hccl::DATA_NOTIFY_MEM],
-        localMemMsg_[hccl::NOTIFY_SRC_MEM], 0U, mems[0], mems[1], exchangeDataForSend_);
+    const HcclResult ret = BuildHybridExchange(
+        1U, localMemMsg_[hccl::DATA_NOTIFY_MEM], localMemMsg_[hccl::NOTIFY_SRC_MEM], 0U, mems[0], mems[1],
+        exchangeDataForSend_);
     if (ret == HCCL_SUCCESS) {
         HCCL_INFO("[HybridHost][stage=BuildExchangeData] complete, bodySize=%zu", exchangeDataForSend_.size());
     }
@@ -1674,17 +1690,19 @@ HcclResult HostCpuRoceChannel::ParseRecvExchangeDataHybird()
     hccl::MemMsg payload{};
     hccl::MemMsg completion{};
     uint8_t atomicWrite = 0U;
-    CHK_RET(ParseHybridExchange(exchangeDataForRecv_.data(), exchangeDataForRecv_.size(),
-        remoteMemMsg_[hccl::DATA_NOTIFY_MEM], remoteMemMsg_[hccl::NOTIFY_SRC_MEM], atomicWrite, payload, completion));
-    CHK_PRT_RET(atomicWrite != 0U, HCCL_ERROR("[HostCpuRoceChannel::%s] atomic write is not supported", __func__),
+    CHK_RET(ParseHybridExchange(
+        exchangeDataForRecv_.data(), exchangeDataForRecv_.size(), remoteMemMsg_[hccl::DATA_NOTIFY_MEM],
+        remoteMemMsg_[hccl::NOTIFY_SRC_MEM], atomicWrite, payload, completion));
+    CHK_PRT_RET(
+        atomicWrite != 0U, HCCL_ERROR("[HostCpuRoceChannel::%s] atomic write is not supported", __func__),
         HCCL_E_NOT_SUPPORT);
     const std::array<hccl::MemMsg, 2U> mems{payload, completion};
     std::array<std::unique_ptr<Hccl::RemoteRdmaRmaBuffer>, 2U> buffers{};
     for (size_t i = 0U; i < mems.size(); ++i) {
         Hccl::ExchangeRdmaBufferDto dto(
             ReinterpretAs<u64>(mems[i].addr), mems[i].len, mems[i].lkey, i == 0U ? "HcclBuffer" : "HixlCompletion");
-        EXCEPTION_CATCH(buffers[i] = std::make_unique<Hccl::RemoteRdmaRmaBuffer>(rdmaHandle_, dto),
-            return HCCL_E_INTERNAL);
+        EXCEPTION_CATCH(
+            buffers[i] = std::make_unique<Hccl::RemoteRdmaRmaBuffer>(rdmaHandle_, dto), return HCCL_E_INTERNAL);
     }
     rmtRmaBuffers_.clear();
     rmtRmaBuffers_.push_back(std::move(buffers[0]));
@@ -1695,16 +1713,27 @@ HcclResult HostCpuRoceChannel::ParseRecvExchangeDataHybird()
 constexpr u32 GET_QP_SLEEP_TIME = 1000;
 HcclResult HostCpuRoceChannel::ConnectSingleQpHybrid(std::function<bool()> needStop)
 {
-    CHK_PRT_RET(connections_.size() != 1U,
-        HCCL_ERROR("[HostCpuRoceChannel::%s] Hybrid requires exactly one QP, actual[%zu]", __func__,
-            connections_.size()),
+    CHK_PRT_RET(
+        connections_.size() != 1U,
+        HCCL_ERROR(
+            "[HostCpuRoceChannel::%s] Hybrid requires exactly one QP, actual[%zu]", __func__, connections_.size()),
         HCCL_E_NOT_SUPPORT);
     auto qpInfo = connections_[0]->GetQpInfo();
     bool hasSocket = (socket_ != nullptr);
     if (!hasSocket) {
         CHK_RET(SocketMgr::GetInstance(devicePhyId_).GetSocket(*socketConfig_, socket_));
     }
-    CHK_RET(HrtRaQpConnectAsync(qpInfo.qpHandle, socket_->GetFdHandle(), needStop));
+    const auto fdHandle = socket_->GetFdHandle();
+    const auto connectStartTime = std::chrono::steady_clock::now();
+    HCCL_INFO("[HybridQp][stage=ConnectAsync] begin, qpHandle[%p], fdHandle[%p].", qpInfo.qpHandle, fdHandle);
+    const HcclResult connectRet = HrtRaQpConnectAsync(qpInfo.qpHandle, fdHandle, needStop);
+    const auto connectElapsedMs
+        = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - connectStartTime)
+              .count();
+    HCCL_INFO(
+        "[HybridQp][stage=ConnectAsync] end, qpHandle[%p], fdHandle[%p], ret[%d], elapsedMs[%lld].", qpInfo.qpHandle,
+        fdHandle, connectRet, static_cast<long long>(connectElapsedMs));
+    CHK_RET(connectRet);
 
     // 查询QP建链是否成功
     s32 qpStatus = 0;
@@ -1712,24 +1741,36 @@ HcclResult HostCpuRoceChannel::ConnectSingleQpHybrid(std::function<bool()> needS
     constexpr uint32_t timeoutSec = 120;
     constexpr auto timeout = std::chrono::seconds(timeoutSec);
     auto startTime = std::chrono::steady_clock::now();
-    HCCL_INFO("HostCpuRoceChannel: waiting for qp status ready...");
+    auto lastStatusLogTime = startTime - std::chrono::seconds(10);
+    HCCL_INFO("[HybridQp][stage=QpStatus] waiting, qpHandle[%p], timeoutSec[%u].", qpInfo.qpHandle, timeoutSec);
     while (true) {
         CHK_PRT_RET(needStop(), HCCL_ERROR("Terminating operation due to external request"), HCCL_E_INTERNAL);
 
         if ((std::chrono::steady_clock::now() - startTime) >= timeout) {
-            HCCL_ERROR("[Connect][Qp]get qp status timeout_=[%lld s], qp_status=[%d]", timeout, qpStatus);
+            HCCL_ERROR(
+                "[HybridQp][stage=QpStatus] timeout, timeoutSec[%u], raRet[%d], qpStatus[%d], index[0], "
+                "qpHandle[%p].",
+                timeoutSec, raRet, qpStatus, qpInfo.qpHandle);
             if (!hasSocket) {
                 SocketMgr::GetInstance(devicePhyId_).PutSocket(socketConfig_, socket_);
             }
             return HCCL_E_TIMEOUT;
         }
         raRet = hrtGetRaQpStatus(qpInfo.qpHandle, &qpStatus);
+        const auto now = std::chrono::steady_clock::now();
         if ((raRet == 0) && (qpStatus == 1)) { // 为1时，qp 建链成功
-            HCCL_INFO("In link ibv, QP get status success.");
+            HCCL_INFO(
+                "[HybridQp][stage=QpStatus] ready, qpHandle[%p], index[0], elapsedMs[%lld].", qpInfo.qpHandle,
+                static_cast<long long>(std::chrono::duration_cast<std::chrono::milliseconds>(now - startTime).count()));
             break;
-        } else {
-            SaluSleep(GET_QP_SLEEP_TIME);
         }
+        if (now - lastStatusLogTime >= std::chrono::seconds(10)) {
+            HCCL_WARNING(
+                "[HybridQp][stage=QpStatus] pending, qpHandle[%p], index[0], raRet[%d], qpStatus[%d].", qpInfo.qpHandle,
+                raRet, qpStatus);
+            lastStatusLogTime = now;
+        }
+        SaluSleep(GET_QP_SLEEP_TIME);
     }
     if (!hasSocket) {
         SocketMgr::GetInstance(devicePhyId_).PutSocket(socketConfig_, socket_);
@@ -1745,26 +1786,32 @@ HcclResult HostCpuRoceChannel::ExchangeDataHybird()
     HCCL_INFO("[HybridHost][stage=BuildExchangeData] enter");
     CHK_RET(BuildExchangeDataHybird());
     HCCL_INFO("[HybridHost][stage=BuildExchangeData] return success");
-    HybridExchangeHeader header{HYBRID_EXCHANGE_MAGIC, HYBRID_EXCHANGE_VERSION,
-        sizeof(HybridExchangeHeader), static_cast<uint32_t>(exchangeDataForSend_.size()), 0U};
+    HybridExchangeHeader header{
+        HYBRID_EXCHANGE_MAGIC, HYBRID_EXCHANGE_VERSION, sizeof(HybridExchangeHeader),
+        static_cast<uint32_t>(exchangeDataForSend_.size()), 0U};
     HCCL_INFO("[HybridHost][stage=SendHeader] begin, len=%zu", sizeof(header));
-    CHK_PRT_RET(!socket_->Send(&header, sizeof(header)),
+    CHK_PRT_RET(
+        !socket_->Send(&header, sizeof(header)),
         HCCL_ERROR("[HostCpuRoceChannel::%s] send exchange header failed", __func__), HCCL_E_NETWORK);
     HCCL_INFO("[HybridHost][stage=SendHeader] complete, len=%zu", sizeof(header));
     HybridExchangeHeader remoteHeader{};
     HCCL_INFO("[HybridHost][stage=RecvHeader] begin, len=%zu", sizeof(remoteHeader));
-    CHK_PRT_RET(!socket_->Recv(&remoteHeader, sizeof(remoteHeader)),
+    CHK_PRT_RET(
+        !socket_->Recv(&remoteHeader, sizeof(remoteHeader)),
         HCCL_ERROR("[HostCpuRoceChannel::%s] receive exchange header failed", __func__), HCCL_E_NETWORK);
     HCCL_INFO("[HybridHost][stage=RecvHeader] complete, len=%zu", sizeof(remoteHeader));
-    CHK_PRT_RET(!ParseHybridExchangeHeader(ReinterpretAs<uint8_t*>(&remoteHeader), sizeof(remoteHeader)),
+    CHK_PRT_RET(
+        !ParseHybridExchangeHeader(ReinterpretAs<uint8_t*>(&remoteHeader), sizeof(remoteHeader)),
         HCCL_ERROR("[HostCpuRoceChannel::%s] invalid remote exchange header", __func__), HCCL_E_PARA);
     HCCL_INFO("[HybridHost][stage=SendBody] begin, len=%zu", exchangeDataForSend_.size());
-    CHK_PRT_RET(!socket_->Send(exchangeDataForSend_.data(), exchangeDataForSend_.size()),
+    CHK_PRT_RET(
+        !socket_->Send(exchangeDataForSend_.data(), exchangeDataForSend_.size()),
         HCCL_ERROR("[HostCpuRoceChannel::%s] send exchange body failed", __func__), HCCL_E_NETWORK);
     HCCL_INFO("[HybridHost][stage=SendBody] complete, len=%zu", exchangeDataForSend_.size());
     exchangeDataForRecv_.resize(remoteHeader.bodySize);
     HCCL_INFO("[HybridHost][stage=RecvBody] begin, len=%zu", exchangeDataForRecv_.size());
-    CHK_PRT_RET(!socket_->Recv(exchangeDataForRecv_.data(), exchangeDataForRecv_.size()),
+    CHK_PRT_RET(
+        !socket_->Recv(exchangeDataForRecv_.data(), exchangeDataForRecv_.size()),
         HCCL_ERROR("[HostCpuRoceChannel::%s] receive exchange body failed", __func__), HCCL_E_NETWORK);
     HCCL_INFO("[HybridHost][stage=RecvBody] complete, len=%zu", exchangeDataForRecv_.size());
     CHK_RET(ParseRecvExchangeDataHybird());
@@ -1786,10 +1833,10 @@ HcclResult HostCpuRoceChannel::NotifyWaitHybrid(uint32_t localNotifyIdx, uint32_
     HCCL_INFO("[Hybrid] NotifyWaitHybrid start, idx=%u", localNotifyIdx);
 
     hccl::MemType type = NotifyIdToMemtypeHybird(localNotifyIdx);
-    CHK_PRT_RET(localNotifyIdx > 1U || localMemMsg_[type].addr == nullptr
-            || localMemMsg_[type].len < sizeof(uint32_t) || hybridNotifyValues_[type] == nullptr,
-        HCCL_ERROR("[HostCpuRoceChannel::%s] invalid local notify index[%u]", __func__, localNotifyIdx),
-        HCCL_E_PARA);
+    CHK_PRT_RET(
+        localNotifyIdx > 1U || localMemMsg_[type].addr == nullptr || localMemMsg_[type].len < sizeof(uint32_t)
+            || hybridNotifyValues_[type] == nullptr,
+        HCCL_ERROR("[HostCpuRoceChannel::%s] invalid local notify index[%u]", __func__, localNotifyIdx), HCCL_E_PARA);
 
     // 使用配置的超时时间和轮询间隔（timeOut单位为秒，默认30s）
     uint32_t pollTimeout = (timeout == 0) ? DEFAULT_NOTIFY_WAIT_TIMEOUT_S : timeout;

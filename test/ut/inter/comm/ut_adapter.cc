@@ -300,6 +300,56 @@ TEST_F(RuntimeTest, test_hrtRaQpConnectAsync)
     GlobalMockObject::verify();
 }
 
+TEST_F(RuntimeTest, test_hrtRaQpConnectAsync_RetriesEagain)
+{
+    int qp = 0;
+    int sock = 0;
+    int calls = 0;
+    auto& dlRa = DlRaFunction::GetInstance();
+    auto original = dlRa.dlRaQpConnectAsync;
+    dlRa.dlRaQpConnectAsync = [&qp, &sock, &calls](QpHandle handle, SocketHandle sockHandle) {
+        EXPECT_EQ(handle, &qp);
+        EXPECT_EQ(sockHandle, &sock);
+        calls++;
+        return calls == 1 ? SOCK_EAGAIN : 0;
+    };
+
+    EXPECT_EQ(
+        HrtRaQpConnectAsync(
+            &qp, &sock,
+            [] {
+                return false;
+            },
+            1),
+        HCCL_SUCCESS);
+    EXPECT_EQ(calls, 2);
+    dlRa.dlRaQpConnectAsync = original;
+}
+
+TEST_F(RuntimeTest, test_hrtRaQpConnectAsync_NonRetryableError)
+{
+    int qp = 0;
+    int sock = 0;
+    int calls = 0;
+    auto& dlRa = DlRaFunction::GetInstance();
+    auto original = dlRa.dlRaQpConnectAsync;
+    dlRa.dlRaQpConnectAsync = [&calls](QpHandle, SocketHandle) {
+        calls++;
+        return -1;
+    };
+
+    EXPECT_EQ(
+        HrtRaQpConnectAsync(
+            &qp, &sock,
+            [] {
+                return false;
+            },
+            1),
+        HCCL_E_NETWORK);
+    EXPECT_EQ(calls, 1);
+    dlRa.dlRaQpConnectAsync = original;
+}
+
 TEST_F(RuntimeTest, test_hrtRaDeRegGlobalMr)
 {
     s64 ret = 0;
