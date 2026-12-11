@@ -101,6 +101,11 @@ if(ENABLE_ASAN)
     set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -Wno-error=maybe-uninitialized")
 endif()
 
+set(HCOMM_AARCH64_LARGE_UT OFF)
+if(ENABLE_UT AND TARGET_ARCH STREQUAL "aarch64")
+    set(HCOMM_AARCH64_LARGE_UT ON)
+endif()
+
 if(ENABLE_TEST)
     enable_testing()
     include(cmake/config.cmake)
@@ -108,7 +113,7 @@ if(ENABLE_TEST)
     # 三方件
     include(cmake/third_party/mockcpp.cmake)
     add_cann_third_party(json)
-    add_cann_third_party(gtest)
+    include(cmake/third_party/gtest.cmake)
     add_cann_third_party(rdma-core)
     # 添加子目录
     add_subdirectory(test)

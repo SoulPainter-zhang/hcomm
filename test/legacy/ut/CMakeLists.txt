@@ -134,6 +134,11 @@ target_compile_options(hccl_v2_utest PRIVATE
         $<$<STREQUAL:${ENABLE_ASAN},true>:-fsanitize=address -fsanitize-recover=address,all -fno-omit-frame-pointer>
 )
 
+if(HCOMM_AARCH64_LARGE_UT)
+    target_compile_options(hccl_v2_utest PRIVATE -mcmodel=large)
+    target_link_options(hccl_v2_utest PRIVATE -mcmodel=large)
+endif()
+
 message(STATUS "ORION_MODE=${ORION_MODE}")
 target_compile_definitions(hccl_v2_utest PRIVATE
     _GLIBCXX_USE_CXX11_ABI=0
@@ -157,4 +162,5 @@ add_subdirectory(aicpu)
 add_subdirectory(unified_platform)
 
 enable_testing()
+add_test(NAME hccl_ut_build_config COMMAND ${HI_PYTHON} ${HCOMM_DIR}/test/ut/scripts/test_ut_build_config.py)
 add_test(NAME hccl_v2_utest COMMAND hccl_v2_utest)

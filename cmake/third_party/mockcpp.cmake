@@ -18,6 +18,9 @@ set(MOCKCPP_FILE "mockcpp-2.7.tar.gz")
 set(MOCKCPP_URL "https://cann-3rd.obs.cn-north-4.myhuaweicloud.com/mockcpp/mockcpp-2.7.tar.gz")
 set(MOCKCPP_PKG_PATH ${CANN_3RD_LIB_PATH}/${MOCKCPP_FILE})
 set(MOCKCPP_INSTALL_PATH ${CANN_3RD_LIB_PATH}/mockcpp)
+if(HCOMM_AARCH64_LARGE_UT)
+    set(MOCKCPP_INSTALL_PATH ${CANN_3RD_LIB_PATH}/mockcpp_ut_aarch64_large)
+endif()
 
 set(MOCKCPP_PATCH_FILE "mockcpp-2.7_py3.patch")
 set(MOCKCPP_PATCH_SHA256 "600c0a263182b1f988e77bb907666d24a72d6ea624a52212d61750384745327d")
@@ -84,6 +87,10 @@ else()
     # 编译选项设置
     set(MOCKCPP_CFLAGS   "-D_GLIBCXX_USE_CXX11_ABI=0 -O2 -D_FORTIFY_SOURCE=2 -fPIC -fstack-protector-all -Wl,-z,relro,-z,now,-z,noexecstack")
     set(MOCKCPP_CXXFLAGS "-D_GLIBCXX_USE_CXX11_ABI=0 -O2 -D_FORTIFY_SOURCE=2 -fPIC -fstack-protector-all -Wl,-z,relro,-z,now,-z,noexecstack")
+    if(HCOMM_AARCH64_LARGE_UT)
+        string(APPEND MOCKCPP_CFLAGS " -mcmodel=large")
+        string(APPEND MOCKCPP_CXXFLAGS " -mcmodel=large")
+    endif()
 
     set(MOCKCPP_OPTS
         -DCMAKE_C_COMPILER_LAUNCHER=${CMAKE_C_COMPILER_LAUNCHER}
