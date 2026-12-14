@@ -54,6 +54,13 @@ class UtBuildConfigTest(unittest.TestCase):
         self.assertIn("include(${HCOMM_ROOT_PATH}/cmake/third_party/gtest.cmake)", st_cmake)
         self.assertNotIn("add_cann_third_party(gtest)", st_cmake)
 
+    def test_mockcpp_no_pic_patch_preserves_crlf_source_compatibility(self):
+        attributes = (ROOT / ".gitattributes").read_text(encoding="utf-8")
+        self.assertIn("/third_party/mockcpp-2.7_no_pic.patch -text whitespace=-trailing-space,-space-before-tab",
+                      attributes)
+        patch_bytes = (ROOT / "third_party" / "mockcpp-2.7_no_pic.patch").read_bytes()
+        self.assertTrue(patch_bytes.endswith(b"\r\n"))
+
     def test_large_ut_third_party_libraries_do_not_reuse_small_model_cache(self):
         mockcpp_cmake = (ROOT / "cmake" / "third_party" / "mockcpp.cmake").read_text(encoding="utf-8")
         gtest_cmake = (ROOT / "cmake" / "third_party" / "gtest.cmake").read_text(encoding="utf-8")
