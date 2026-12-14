@@ -1,0 +1,9 @@
+--- a/src/CMakeLists.txt
++++ b/src/CMakeLists.txt
+@@ -93,5 +93,5 @@
+ IF(UNIX AND NOT CYGWIN)
+ ADD_DEFINITIONS(
+-    -fPIC
++    -fno-PIC -fno-PIE
+ )
+ ENDIF(UNIX AND NOT CYGWIN)

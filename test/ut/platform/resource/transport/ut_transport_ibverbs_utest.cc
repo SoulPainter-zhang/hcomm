@@ -214,12 +214,12 @@ TEST_F(TransportIbverbs_UT, HybridConstructUsesPayloadAndCompletionMrsWithShared
     machinePara.isIndOp = true;
     TransportIbverbs ibverbs(dispatcher, notifyPool, machinePara, timeout);
     ibverbs.isHybridMode_ = true;
-    ibverbs.memMsg_[MemType::DATA_NOTIFY_MEM].addr = reinterpret_cast<void*>(0x2000U);
     ibverbs.memMsg_[MemType::NOTIFY_SRC_MEM].addr = reinterpret_cast<void*>(0x3000U);
-    MOCKER_CPP(&TransportIbverbs::RegCustomUserMem).stubs().will(returnValue(HCCL_E_INTERNAL));
-
+    ASSERT_NE(ibverbs.dataNotify_, nullptr);
     ASSERT_EQ(ibverbs.FillExchangeDataTotalSize(), HCCL_SUCCESS);
     ASSERT_EQ(ibverbs.ConstructExchangeForSend(), HCCL_SUCCESS);
+    ASSERT_NE(ibverbs.dataNotify_, nullptr);
+    EXPECT_NE(ibverbs.memMsg_[MemType::DATA_NOTIFY_MEM].addr, nullptr);
     ASSERT_EQ(ibverbs.exchangeDataForSend_.size(), hcomm::HYBRID_EXCHANGE_BODY_SIZE);
     ibverbs.exchangeDataForRecv_ = ibverbs.exchangeDataForSend_;
     ASSERT_EQ(ibverbs.ParseReceivedExchangeData(), HCCL_SUCCESS);

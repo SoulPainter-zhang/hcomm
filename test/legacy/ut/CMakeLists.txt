@@ -135,8 +135,8 @@ target_compile_options(hccl_v2_utest PRIVATE
 )
 
 if(HCOMM_AARCH64_LARGE_UT)
-    target_compile_options(hccl_v2_utest PRIVATE -mcmodel=large)
-    target_link_options(hccl_v2_utest PRIVATE -mcmodel=large)
+    target_compile_options(hccl_v2_utest PRIVATE -mcmodel=large -fno-PIC -fno-PIE)
+    target_link_options(hccl_v2_utest PRIVATE -mcmodel=large -no-pie)
 endif()
 
 message(STATUS "ORION_MODE=${ORION_MODE}")

@@ -38,6 +38,16 @@ if(NOT MOCKCPP_PATCH_ACTUAL_SHA256 STREQUAL MOCKCPP_PATCH_SHA256)
         "Invalid ${MOCKCPP_PATCH_PATH}: expected SHA256 ${MOCKCPP_PATCH_SHA256}, got ${MOCKCPP_PATCH_ACTUAL_SHA256}")
 endif()
 
+set(MOCKCPP_NO_PIC_PATCH_PATH ${HCOMM_DIR}/third_party/mockcpp-2.7_no_pic.patch)
+if(NOT EXISTS "${MOCKCPP_NO_PIC_PATCH_PATH}")
+    message(FATAL_ERROR "Missing mockcpp-2.7_no_pic.patch in ${HCOMM_DIR}/third_party")
+endif()
+
+set(MOCKCPP_NO_PIC_PATCH_COMMAND)
+if(HCOMM_AARCH64_LARGE_UT)
+    set(MOCKCPP_NO_PIC_PATCH_COMMAND COMMAND patch --binary -p1 < ${MOCKCPP_NO_PIC_PATCH_PATH})
+endif()
+
 # mockcpp 需要使用 boost 库
 add_cann_third_party(boost)
 
@@ -88,8 +98,8 @@ else()
     set(MOCKCPP_CFLAGS   "-D_GLIBCXX_USE_CXX11_ABI=0 -O2 -D_FORTIFY_SOURCE=2 -fPIC -fstack-protector-all -Wl,-z,relro,-z,now,-z,noexecstack")
     set(MOCKCPP_CXXFLAGS "-D_GLIBCXX_USE_CXX11_ABI=0 -O2 -D_FORTIFY_SOURCE=2 -fPIC -fstack-protector-all -Wl,-z,relro,-z,now,-z,noexecstack")
     if(HCOMM_AARCH64_LARGE_UT)
-        string(APPEND MOCKCPP_CFLAGS " -mcmodel=large")
-        string(APPEND MOCKCPP_CXXFLAGS " -mcmodel=large")
+        string(APPEND MOCKCPP_CFLAGS " -mcmodel=large -fno-PIC -fno-PIE")
+        string(APPEND MOCKCPP_CXXFLAGS " -mcmodel=large -fno-PIC -fno-PIE")
     endif()
 
     set(MOCKCPP_OPTS
@@ -111,7 +121,8 @@ else()
         TLS_VERIFY OFF
         DOWNLOAD_DIR ${CANN_3RD_LIB_PATH}
         DOWNLOAD_NO_PROGRESS TRUE
-        PATCH_COMMAND patch -p1 < ${MOCKCPP_PATCH_PATH}     # 应用 patch
+        PATCH_COMMAND patch -p1 < ${MOCKCPP_PATCH_PATH}
+        ${MOCKCPP_NO_PIC_PATCH_COMMAND}
         CONFIGURE_COMMAND ${CMAKE_COMMAND} ${MOCKCPP_OPTS} <SOURCE_DIR>
         BUILD_COMMAND $(MAKE)
         INSTALL_COMMAND $(MAKE) install

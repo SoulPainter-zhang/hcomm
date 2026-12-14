@@ -671,6 +671,27 @@ TEST_F(UtCpuHcommPluginChannelOps, Ut_BuiltinChannel_Expect_DispatchToBuiltinOps
     HcommEndpointDestroy(epHandle);
 }
 
+TEST_F(UtCpuHcommPluginChannelOps, Ut_BuiltinRwOn910B_Expect_DispatchToChannel)
+{
+    EndpointHandle epHandle = reinterpret_cast<EndpointHandle>(0x01);
+    HcommChannelDesc channelDesc{};
+    hcomm::HostCpuRoceChannel channelOnHost{epHandle, channelDesc};
+    channelOnHost.SetNicChannelCtx(const_cast<HcommNicChannelOps*>(&g_BuiltinChannelOps), &channelOnHost);
+    const ChannelHandle channel = reinterpret_cast<ChannelHandle>(&channelOnHost);
+    DevType devType = DevType::DEV_TYPE_910B;
+
+    MOCKER(&hrtGetDeviceType).stubs().with(outBound(devType)).will(returnValue(HCCL_SUCCESS));
+    MOCKER_CPP_VIRTUAL(channelOnHost, &hcomm::HostCpuRoceChannel::Write)
+        .expects(once())
+        .will(returnValue(HCCL_SUCCESS));
+    MOCKER_CPP_VIRTUAL(channelOnHost, &hcomm::HostCpuRoceChannel::Read)
+        .expects(once())
+        .will(returnValue(HCCL_SUCCESS));
+
+    EXPECT_EQ(HcommWriteNbiOnThread(FAKE_THREAD, channel, dst, src, len), HCCL_SUCCESS);
+    EXPECT_EQ(HcommReadNbiOnThread(FAKE_THREAD, channel, dst, src, len), HCCL_SUCCESS);
+}
+
 TEST_F(UtCpuHcommPluginChannelOps, Ut_BuiltinDrainOn950WithThread_Expect_DispatchToChannelDrain)
 {
     hccl::CpuTsThread threadOnHost{hccl::StreamType::STREAM_TYPE_ONLINE, 1, hccl::NotifyLoadType::DEVICE_NOTIFY};

@@ -9,6 +9,7 @@
  */
 
 #include <arpa/inet.h>
+#include <array>
 #include <securec.h>
 #include <string>
 #include "network/hccp_common.h"
@@ -345,6 +346,11 @@ HcclResult TransportIbverbs::ConstructExchangeForSend()
         CHK_PRT_RET(
             !machinePara_.useRegisteredMemsForHybrid || machinePara_.hybridRegisteredMems.size() != 2U,
             HCCL_ERROR("[TransportIbverbs] Hybrid requires payload and completion MRs"), HCCL_E_PARA);
+        std::array<u8, sizeof(MemMsg)> notifyBuffer{};
+        u8* notifyData = notifyBuffer.data();
+        u64 notifyBufferSize = notifyBuffer.size();
+        CHK_RET(CreateNotifyBuffer(
+            dataNotify_, MemType::DATA_NOTIFY_MEM, notifyData, notifyBufferSize, NotifyLoadType::DEVICE_NOTIFY));
         return hcomm::BuildHybridExchange(
             1U, memMsg_[DATA_NOTIFY_MEM], memMsg_[NOTIFY_SRC_MEM], 0U, machinePara_.hybridRegisteredMems[0],
             machinePara_.hybridRegisteredMems[1], exchangeDataForSend_);

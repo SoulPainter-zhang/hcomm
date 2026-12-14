@@ -42,7 +42,7 @@ set(HCOMM_LEGACY_PLATFORM  ${HCOMM_CODE_LEGACY}/unified_platform)
 set(HCOMM_LEGACY_SERVICE   ${HCOMM_CODE_LEGACY}/service/collective)
 set(HCOMM_RANK_GRAPH       ${HCOMM_ROOT_PATH}/src/coll_communicator_mgr/rank_graph)
 
-add_cann_third_party(gtest)
+include(${HCOMM_ROOT_PATH}/cmake/third_party/gtest.cmake)
 
 # Include List
 set(ASCEND_CANN_INCLUDE_LIST

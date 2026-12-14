@@ -1,5 +1,10 @@
 # Copyright (c) 2026 Huawei Technologies Co., Ltd.
-# CANN Open Software License Agreement Version 2.0.
+# This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+# CANN Open Software License Agreement Version 2.0 (the "License").
+# Please refer to the License for details. You may not use this file except in compliance with the License.
+# THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+# INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+# See LICENSE in the root of the software repository for the full text of the License.
 
 from pathlib import Path
 import unittest
@@ -20,9 +25,34 @@ class UtBuildConfigTest(unittest.TestCase):
         for config in (legacy_ut_cmake, mockcpp_cmake, gtest_cmake):
             self.assertIn("if(HCOMM_AARCH64_LARGE_UT)", config)
             self.assertIn("-mcmodel=large", config)
-        self.assertIn("target_link_options(hccl_v2_utest PRIVATE -mcmodel=large)", legacy_ut_cmake)
+        self.assertIn("target_link_options(hccl_v2_utest PRIVATE -mcmodel=large -no-pie)", legacy_ut_cmake)
+        self.assertIn("target_compile_options(hccl_v2_utest PRIVATE -mcmodel=large -fno-PIC -fno-PIE)", legacy_ut_cmake)
+        for config in (mockcpp_cmake, gtest_cmake):
+            self.assertIn("-fno-PIC -fno-PIE", config)
         self.assertIn("add_test(NAME hccl_ut_build_config", legacy_ut_cmake)
         self.assertIn('if(ENABLE_UT AND TARGET_ARCH STREQUAL "aarch64")', root_cmake)
+
+    def test_large_ut_uses_non_pic_libraries_and_links_ibverbs(self):
+        interface_cmake = (ROOT / "cmake" / "intf_pub_gccnative.cmake").read_text(encoding="utf-8")
+        self.assertIn("$<$<NOT:$<BOOL:${HCOMM_AARCH64_LARGE_UT}>>:-fPIC>", interface_cmake)
+        self.assertIn("$<$<BOOL:${HCOMM_AARCH64_LARGE_UT}>:-fno-PIC -fno-PIE>", interface_cmake)
+        self.assertIn("ibverbs", interface_cmake)
+        self.assertNotIn("-libverbs", interface_cmake)
+
+    def test_large_ut_patches_mockcpp_pic_flag(self):
+        mockcpp_cmake = (ROOT / "cmake" / "third_party" / "mockcpp.cmake").read_text(encoding="utf-8")
+        patch_path = ROOT / "third_party" / "mockcpp-2.7_no_pic.patch"
+        self.assertIn("mockcpp-2.7_no_pic.patch", mockcpp_cmake)
+        self.assertIn("patch --binary -p1 < ${MOCKCPP_NO_PIC_PATCH_PATH}", mockcpp_cmake)
+        self.assertIn("if(HCOMM_AARCH64_LARGE_UT)", mockcpp_cmake)
+        patch = patch_path.read_text(encoding="utf-8")
+        self.assertIn("-    -fPIC", patch)
+        self.assertIn("+    -fno-PIC -fno-PIE", patch)
+
+    def test_st_reuses_root_gtest_configuration(self):
+        st_cmake = (ROOT / "test" / "legacy" / "st" / "algorithm" / "CMakeLists.txt").read_text(encoding="utf-8")
+        self.assertIn("include(${HCOMM_ROOT_PATH}/cmake/third_party/gtest.cmake)", st_cmake)
+        self.assertNotIn("add_cann_third_party(gtest)", st_cmake)
 
     def test_large_ut_third_party_libraries_do_not_reuse_small_model_cache(self):
         mockcpp_cmake = (ROOT / "cmake" / "third_party" / "mockcpp.cmake").read_text(encoding="utf-8")

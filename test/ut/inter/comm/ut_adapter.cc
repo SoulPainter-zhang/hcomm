@@ -25,7 +25,6 @@
 #include "llt_hccl_stub.h"
 #include "sal.h"
 #include "task_profiling_pub.h"
-#include "dlra_function.h"
 #include "dltdt_function.h"
 #include "dlhal_function.h"
 #include "externalinput_pub.h"
@@ -35,6 +34,7 @@
 
 #define private public
 #define protected public
+#include "dlra_function.h"
 #include "topoinfo_detect.h"
 #undef protected
 #undef private
@@ -319,6 +319,18 @@ TEST_F(RuntimeTest, test_hrtRaQpConnectAsync_EmptyCallbacks)
     EXPECT_EQ(hrtGetRaQpStatus(nullptr, &qpStatus), HCCL_E_NETWORK);
     dlRa.dlRaQpConnectAsync = originalConnect;
     dlRa.dlRaGetQpStatus = originalGetStatus;
+}
+
+TEST_F(RuntimeTest, DlRaInitStopsAtFirstUnresolvedRequiredSymbol)
+{
+    int dlsymCalls = 0;
+    MOCKER(HcclDlsym).stubs().will(invoke([&dlsymCalls](void*, const char* symbol) -> void* {
+        ++dlsymCalls;
+        EXPECT_STREQ(symbol, "RaGetTsqpDepth");
+        return nullptr;
+    }));
+    EXPECT_EQ(DlRaFunction::GetInstance().DlRaFunctionRdmaInit(), HCCL_E_PTR);
+    EXPECT_EQ(dlsymCalls, 1);
 }
 
 TEST_F(RuntimeTest, test_hrtRaQpConnectAsync_RetriesEagain)

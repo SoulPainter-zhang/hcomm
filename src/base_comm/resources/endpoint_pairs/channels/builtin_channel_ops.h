@@ -64,16 +64,9 @@ inline int32_t BuiltinRwNbiOnThread(void* ctx, ThreadHandle thread, void* dst, c
     CHK_PTR_NULL(src);
     CHK_PTR_NULL(dst);
 
-    HcclResult ret = HCCL_SUCCESS;
-    DevType devType;
-    CHK_RET(hrtGetDeviceType(devType));
-    if (devType == DevType::DEV_TYPE_950 || devType == DevType::DEV_TYPE_960) {
-        auto* const channelPtr = static_cast<hcomm::Channel*>(ctx);
-        CHK_PTR_NULL(channelPtr);
-        ret = op(channelPtr, dst, src, len);
-    } else {
-        ret = HCCL_E_NOT_SUPPORT;
-    }
+    auto* const channelPtr = static_cast<hcomm::Channel*>(ctx);
+    CHK_PTR_NULL(channelPtr);
+    const HcclResult ret = op(channelPtr, dst, src, len);
     if (ret == HCCL_E_AGAIN) {
         return ret;
     }
