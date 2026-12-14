@@ -43,7 +43,8 @@ class UtBuildConfigTest(unittest.TestCase):
         mockcpp_cmake = (ROOT / "cmake" / "third_party" / "mockcpp.cmake").read_text(encoding="utf-8")
         patch_path = ROOT / "third_party" / "mockcpp-2.7_no_pic.patch"
         self.assertIn("mockcpp-2.7_no_pic.patch", mockcpp_cmake)
-        self.assertIn("patch --binary -p1 < ${MOCKCPP_NO_PIC_PATCH_PATH}", mockcpp_cmake)
+        self.assertIn("patch -p1 < ${MOCKCPP_NO_PIC_PATCH_PATH}", mockcpp_cmake)
+        self.assertNotIn("--binary", mockcpp_cmake)
         self.assertIn("if(HCOMM_AARCH64_LARGE_UT)", mockcpp_cmake)
         patch = patch_path.read_text(encoding="utf-8")
         self.assertIn("-    -fPIC", patch)
@@ -54,12 +55,16 @@ class UtBuildConfigTest(unittest.TestCase):
         self.assertIn("include(${HCOMM_ROOT_PATH}/cmake/third_party/gtest.cmake)", st_cmake)
         self.assertNotIn("add_cann_third_party(gtest)", st_cmake)
 
-    def test_mockcpp_no_pic_patch_preserves_crlf_source_compatibility(self):
+    def test_mockcpp_source_is_normalized_before_no_pic_patch(self):
+        mockcpp_cmake = (ROOT / "cmake" / "third_party" / "mockcpp.cmake").read_text(encoding="utf-8")
+        normalize = "COMMAND sed -i s/\\r$// <SOURCE_DIR>/src/CMakeLists.txt"
+        self.assertIn(normalize, mockcpp_cmake)
+        self.assertLess(mockcpp_cmake.index("${MOCKCPP_PATCH_PATH}"), mockcpp_cmake.index(normalize))
+        self.assertLess(mockcpp_cmake.index(normalize), mockcpp_cmake.index("${MOCKCPP_NO_PIC_PATCH_COMMAND}"))
         attributes = (ROOT / ".gitattributes").read_text(encoding="utf-8")
-        self.assertIn("/third_party/mockcpp-2.7_no_pic.patch -text whitespace=-trailing-space,-space-before-tab",
-                      attributes)
+        self.assertNotIn("/third_party/mockcpp-2.7_no_pic.patch -text", attributes)
         patch_bytes = (ROOT / "third_party" / "mockcpp-2.7_no_pic.patch").read_bytes()
-        self.assertTrue(patch_bytes.endswith(b"\r\n"))
+        self.assertNotIn(b"\r\n", patch_bytes)
 
     def test_large_ut_third_party_libraries_do_not_reuse_small_model_cache(self):
         mockcpp_cmake = (ROOT / "cmake" / "third_party" / "mockcpp.cmake").read_text(encoding="utf-8")

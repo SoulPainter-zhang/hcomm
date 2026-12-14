@@ -45,7 +45,9 @@ endif()
 
 set(MOCKCPP_NO_PIC_PATCH_COMMAND)
 if(HCOMM_AARCH64_LARGE_UT)
-    set(MOCKCPP_NO_PIC_PATCH_COMMAND COMMAND patch --binary -p1 < ${MOCKCPP_NO_PIC_PATCH_PATH})
+    set(MOCKCPP_NO_PIC_PATCH_COMMAND
+        COMMAND sed -i s/\r$// <SOURCE_DIR>/src/CMakeLists.txt
+        COMMAND patch -p1 < ${MOCKCPP_NO_PIC_PATCH_PATH})
 endif()
 
 # mockcpp 需要使用 boost 库
