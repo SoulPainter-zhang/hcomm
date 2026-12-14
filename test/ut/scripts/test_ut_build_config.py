@@ -32,12 +32,14 @@ class UtBuildConfigTest(unittest.TestCase):
         self.assertIn("add_test(NAME hccl_ut_build_config", legacy_ut_cmake)
         self.assertIn('if(ENABLE_UT AND TARGET_ARCH STREQUAL "aarch64")', root_cmake)
 
-    def test_large_ut_uses_non_pic_libraries_and_links_ibverbs(self):
+    def test_large_ut_pic_flags_are_target_specific_and_ibverbs_is_linked(self):
         interface_cmake = (ROOT / "cmake" / "intf_pub_gccnative.cmake").read_text(encoding="utf-8")
-        self.assertIn("$<$<NOT:$<BOOL:${HCOMM_AARCH64_LARGE_UT}>>:-fPIC>", interface_cmake)
-        self.assertIn("$<$<BOOL:${HCOMM_AARCH64_LARGE_UT}>:-fno-PIC -fno-PIE>", interface_cmake)
+        self.assertNotIn("-fPIC", interface_cmake)
         self.assertIn("ibverbs", interface_cmake)
         self.assertNotIn("-libverbs", interface_cmake)
+        legacy_ut_cmake = (ROOT / "test" / "legacy" / "ut" / "CMakeLists.txt").read_text(encoding="utf-8")
+        self.assertIn("target_compile_options(hccl_v2_utest PRIVATE -mcmodel=large -fno-PIC -fno-PIE)", legacy_ut_cmake)
+        self.assertIn("target_link_options(hccl_v2_utest PRIVATE -mcmodel=large -no-pie)", legacy_ut_cmake)
 
     def test_large_ut_patches_mockcpp_pic_flag(self):
         mockcpp_cmake = (ROOT / "cmake" / "third_party" / "mockcpp.cmake").read_text(encoding="utf-8")

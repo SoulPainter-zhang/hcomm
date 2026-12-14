@@ -22,8 +22,6 @@ target_compile_options(intf_llt_pub_base INTERFACE
     $<$<COMPILE_LANGUAGE:CXX>:-std=c++17>
     $<$<BOOL:${ENABLE_ASAN}>:-fsanitize=address -fsanitize=leak -fsanitize-recover=address,all -fno-stack-protector -fno-omit-frame-pointer -g>
     $<$<BOOL:${ENABLE_GCOV}>:-fprofile-arcs -ftest-coverage>
-    $<$<NOT:$<BOOL:${HCOMM_AARCH64_LARGE_UT}>>:-fPIC>
-    $<$<BOOL:${HCOMM_AARCH64_LARGE_UT}>:-fno-PIC -fno-PIE>
     -pipe
 )
 
