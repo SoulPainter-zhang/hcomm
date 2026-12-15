@@ -49,8 +49,8 @@ class UtBuildConfigTest(unittest.TestCase):
         self.assertNotIn("--binary", mockcpp_cmake)
         self.assertIn("if(HCOMM_AARCH64_LARGE_UT)", mockcpp_cmake)
         patch = patch_path.read_text(encoding="utf-8")
-        self.assertIn("-    -fPIC", patch)
-        self.assertIn("+    -fno-PIC -fno-PIE", patch)
+        self.assertIn("-  add_definitions(-fPIC)", patch)
+        self.assertIn("+  add_definitions(-fno-PIC -fno-PIE)", patch)
 
     def test_st_reuses_root_gtest_configuration(self):
         st_cmake = (ROOT / "test" / "legacy" / "st" / "algorithm" / "CMakeLists.txt").read_text(encoding="utf-8")
@@ -59,7 +59,7 @@ class UtBuildConfigTest(unittest.TestCase):
 
     def test_mockcpp_source_is_normalized_before_no_pic_patch(self):
         mockcpp_cmake = (ROOT / "cmake" / "third_party" / "mockcpp.cmake").read_text(encoding="utf-8")
-        normalize = "COMMAND sed -i s/\\r$// <SOURCE_DIR>/src/CMakeLists.txt"
+        normalize = "COMMAND sed -i s/\\r$// <SOURCE_DIR>/CMakeLists.txt <SOURCE_DIR>/src/CMakeLists.txt"
         self.assertIn(normalize, mockcpp_cmake)
         self.assertLess(mockcpp_cmake.index("${MOCKCPP_PATCH_PATH}"), mockcpp_cmake.index(normalize))
         self.assertLess(mockcpp_cmake.index(normalize), mockcpp_cmake.index("${MOCKCPP_NO_PIC_PATCH_COMMAND}"))

@@ -1,3 +1,8 @@
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -86,1 +86,1 @@
+-  add_definitions(-fPIC)
++  add_definitions(-fno-PIC -fno-PIE)
 --- a/src/CMakeLists.txt
 +++ b/src/CMakeLists.txt
 @@ -93,5 +93,5 @@
