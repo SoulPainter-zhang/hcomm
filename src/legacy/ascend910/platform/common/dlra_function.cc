@@ -75,8 +75,21 @@ HcclResult DlRaFunction::DlRaFunctionRdmaInit()
     dlRaGetQpContext = (int (*)(void*, void**, void**, void**))HcclDlsymWithLog(handle_, "RaGetQpContext");
     CHK_SMART_PTR_NULL(dlRaGetQpContext);
     dlRaQpConnectAsync = (int (*)(QpHandle, const SocketHandle))HcclDlsymWithLog(handle_, "RaQpConnectAsync");
+    if (dlRaQpConnectAsync == nullptr) {
+        void* fallbackHandle = HcclDlopen("libra.so", RTLD_NOW | RTLD_GLOBAL);
+        if (fallbackHandle != nullptr) {
+            dlRaQpConnectAsync
+                = (int (*)(QpHandle, const SocketHandle))HcclDlsymWithLog(fallbackHandle, "RaQpConnectAsync");
+        }
+    }
     CHK_SMART_PTR_NULL(dlRaQpConnectAsync);
     dlRaGetQpStatus = (int (*)(QpHandle, int*))HcclDlsymWithLog(handle_, "RaGetQpStatus");
+    if (dlRaGetQpStatus == nullptr) {
+        void* fallbackHandle = HcclDlopen("libra.so", RTLD_NOW | RTLD_GLOBAL);
+        if (fallbackHandle != nullptr) {
+            dlRaGetQpStatus = (int (*)(QpHandle, int*))HcclDlsymWithLog(fallbackHandle, "RaGetQpStatus");
+        }
+    }
     CHK_SMART_PTR_NULL(dlRaGetQpStatus);
     dlRaMrDereg = (int (*)(QpHandle, struct MrInfoT*))HcclDlsymWithLog(handle_, "RaMrDereg");
     CHK_SMART_PTR_NULL(dlRaMrDereg);

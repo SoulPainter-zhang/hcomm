@@ -10,6 +10,8 @@
 
 #include "gtest/gtest.h"
 #include <mockcpp/mockcpp.hpp>
+#include <dlfcn.h>
+#include <cstring>
 
 #include <sys/epoll.h>
 #include <driver/ascend_hal.h>
@@ -40,6 +42,10 @@
 #undef private
 
 using namespace std;
+
+namespace hccl {
+void* __HcclDlsymSub(void* handle, const char* funcName);
+}
 
 class RuntimeTest : public testing::Test {
 protected:
@@ -282,6 +288,7 @@ TEST_F(RuntimeTest, test_hrtRaQpNonBlockConnectAsync)
     void* sockHandle = nullptr;
 
     MOCKER_CPP(&DlRaFunction::DlRaFunctionInit).expects(atMost(1)).will(returnValue(SOCK_EADDRINUSE));
+    MOCKER(dlopen).stubs().will(returnValue(static_cast<void*>(nullptr)));
     ret = HrtRaQpNonBlockConnectAsync(fdHandle, sockHandle);
     EXPECT_EQ(ret, HCCL_E_NETWORK);
     GlobalMockObject::verify();
@@ -294,6 +301,7 @@ TEST_F(RuntimeTest, test_hrtRaQpConnectAsync)
     void* sockHandle = nullptr;
 
     MOCKER_CPP(&DlRaFunction::DlRaFunctionInit).expects(atMost(1)).will(returnValue(SOCK_EADDRINUSE));
+    MOCKER(dlopen).stubs().will(returnValue(static_cast<void*>(nullptr)));
 
     ret = HrtRaQpConnectAsync(fdHandle, sockHandle);
     EXPECT_EQ(ret, HCCL_E_NETWORK);
@@ -313,9 +321,10 @@ TEST_F(RuntimeTest, test_hrtRaQpConnectAsync_EmptyCallbacks)
     EXPECT_EQ(HrtRaQpNonBlockConnectAsync(nullptr, nullptr), HCCL_SUCCESS);
 
     dlRa.dlRaQpConnectAsync = {};
+    dlRa.dlRaGetQpStatus = {};
+    MOCKER(dlopen).stubs().will(returnValue(static_cast<void*>(nullptr)));
     EXPECT_EQ(HrtRaQpConnectAsync(nullptr, nullptr, std::function<bool()>{}, 1), HCCL_E_NETWORK);
     EXPECT_EQ(HrtRaQpNonBlockConnectAsync(nullptr, nullptr), HCCL_E_NETWORK);
-    dlRa.dlRaGetQpStatus = {};
     EXPECT_EQ(hrtGetRaQpStatus(nullptr, &qpStatus), HCCL_E_NETWORK);
     dlRa.dlRaQpConnectAsync = originalConnect;
     dlRa.dlRaGetQpStatus = originalGetStatus;
@@ -331,6 +340,69 @@ TEST_F(RuntimeTest, DlRaInitStopsAtFirstUnresolvedRequiredSymbol)
     }));
     EXPECT_EQ(DlRaFunction::GetInstance().DlRaFunctionRdmaInit(), HCCL_E_PTR);
     EXPECT_EQ(dlsymCalls, 1);
+}
+
+TEST_F(RuntimeTest, test_hrtRaQpConnectAsync_RecoversMissingCallbacks)
+{
+    auto& dlRa = DlRaFunction::GetInstance();
+    auto originalConnect = dlRa.dlRaQpConnectAsync;
+    auto originalGetStatus = dlRa.dlRaGetQpStatus;
+    dlRa.dlRaQpConnectAsync = {};
+    dlRa.dlRaGetQpStatus = {};
+    int fakeRaLibrary = 0;
+    MOCKER(dlopen).stubs().will(returnValue(reinterpret_cast<void*>(&fakeRaLibrary)));
+    MOCKER(dlsym).stubs().will(invoke([](void*, const char* symbol) -> void* {
+        if (std::strcmp(symbol, "RaQpConnectAsync") == 0) {
+            return reinterpret_cast<void*>(&RaQpConnectAsync);
+        }
+        if (std::strcmp(symbol, "RaGetQpStatus") == 0) {
+            return reinterpret_cast<void*>(&RaGetQpStatus);
+        }
+        return nullptr;
+    }));
+
+    EXPECT_EQ(HrtRaQpConnectAsync(nullptr, nullptr, std::function<bool()>{}, 1), HCCL_SUCCESS);
+    EXPECT_EQ(HrtRaQpNonBlockConnectAsync(nullptr, nullptr), HCCL_SUCCESS);
+    int qpStatus = -1;
+    EXPECT_EQ(hrtGetRaQpStatus(nullptr, &qpStatus), 0);
+    dlRa.dlRaQpConnectAsync = originalConnect;
+    dlRa.dlRaGetQpStatus = originalGetStatus;
+}
+
+TEST_F(RuntimeTest, DlRaInitRecoversQpCallbacksWithGlobalFallback)
+{
+    auto& dlRa = DlRaFunction::GetInstance();
+    auto originalConnect = dlRa.dlRaQpConnectAsync;
+    auto originalGetStatus = dlRa.dlRaGetQpStatus;
+    auto originalMrDereg = dlRa.dlRaMrDereg;
+    dlRa.dlRaQpConnectAsync = {};
+    dlRa.dlRaGetQpStatus = {};
+    void* raHandle = HcclDlopen("libra.so", RTLD_NOW);
+    int connectAttempts = 0;
+    int statusAttempts = 0;
+    MOCKER(HcclDlsym).stubs().will(invoke([&, raHandle](void*, const char* symbol) -> void* {
+        if (std::strcmp(symbol, "RaQpConnectAsync") == 0) {
+            ++connectAttempts;
+            return connectAttempts == 1 ? nullptr : hccl::__HcclDlsymSub(raHandle, symbol);
+        }
+        if (std::strcmp(symbol, "RaGetQpStatus") == 0) {
+            ++statusAttempts;
+            return statusAttempts == 1 ? nullptr : hccl::__HcclDlsymSub(raHandle, symbol);
+        }
+        if (std::strcmp(symbol, "RaMrDereg") == 0) {
+            return nullptr;
+        }
+        return hccl::__HcclDlsymSub(raHandle, symbol);
+    }));
+
+    EXPECT_EQ(dlRa.DlRaFunctionRdmaInit(), HCCL_E_PTR);
+    EXPECT_NE(dlRa.dlRaQpConnectAsync, nullptr);
+    EXPECT_NE(dlRa.dlRaGetQpStatus, nullptr);
+    EXPECT_EQ(connectAttempts, 2);
+    EXPECT_EQ(statusAttempts, 2);
+    dlRa.dlRaQpConnectAsync = originalConnect;
+    dlRa.dlRaGetQpStatus = originalGetStatus;
+    dlRa.dlRaMrDereg = originalMrDereg;
 }
 
 TEST_F(RuntimeTest, test_hrtRaQpConnectAsync_RetriesEagain)

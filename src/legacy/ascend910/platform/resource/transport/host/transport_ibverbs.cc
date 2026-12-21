@@ -346,11 +346,15 @@ HcclResult TransportIbverbs::ConstructExchangeForSend()
         CHK_PRT_RET(
             !machinePara_.useRegisteredMemsForHybrid || machinePara_.hybridRegisteredMems.size() != 2U,
             HCCL_ERROR("[TransportIbverbs] Hybrid requires payload and completion MRs"), HCCL_E_PARA);
-        std::array<u8, sizeof(MemMsg)> notifyBuffer{};
-        u8* notifyData = notifyBuffer.data();
-        u64 notifyBufferSize = notifyBuffer.size();
-        CHK_RET(CreateNotifyBuffer(
-            dataNotify_, MemType::DATA_NOTIFY_MEM, notifyData, notifyBufferSize, NotifyLoadType::DEVICE_NOTIFY));
+        if (dataNotify_ == nullptr) {
+            std::array<u8, sizeof(MemMsg)> notifyBuffer{};
+            u8* notifyData = notifyBuffer.data();
+            u64 notifyBufferSize = notifyBuffer.size();
+            CHK_RET(CreateNotifyBuffer(
+                dataNotify_, MemType::DATA_NOTIFY_MEM, notifyData, notifyBufferSize, NotifyLoadType::DEVICE_NOTIFY));
+            HCCL_INFO(
+                "[TransportIbverbs] hybrid created dataNotify for drain, addr[%p]", memMsg_[DATA_NOTIFY_MEM].addr);
+        }
         return hcomm::BuildHybridExchange(
             1U, memMsg_[DATA_NOTIFY_MEM], memMsg_[NOTIFY_SRC_MEM], 0U, machinePara_.hybridRegisteredMems[0],
             machinePara_.hybridRegisteredMems[1], exchangeDataForSend_);
@@ -3106,8 +3110,12 @@ HcclResult TransportIbverbs::GetDrainLocalDataNotify(void*& localAddr, uint32_t&
 {
     localAddr = memMsg_[DATA_NOTIFY_MEM].addr;
     lkey = memMsg_[DATA_NOTIFY_MEM].lkey;
-    CHK_SMART_PTR_NULL(dataNotify_);
-    CHK_RET(dataNotify_->GetNotifyData(dataNotify));
+    if (dataNotify_ != nullptr) {
+        CHK_RET(dataNotify_->GetNotifyData(dataNotify));
+    } else {
+        CHK_SAFETY_FUNC_RET(memset_s(&dataNotify, sizeof(dataNotify), 0, sizeof(dataNotify)));
+        HCCL_WARNING("[GetDrainLocalDataNotify] dataNotify_ is nullptr, return zero signal");
+    }
     return HCCL_SUCCESS;
 }
 } // namespace hccl
