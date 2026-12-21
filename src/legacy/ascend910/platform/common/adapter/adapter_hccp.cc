@@ -9,6 +9,7 @@
  */
 
 #include <adapter_hccp.h>
+#include <dlfcn.h>
 #include <securec.h>
 #include <unordered_map>
 #include <sys/socket.h>
@@ -340,14 +341,21 @@ HcclResult HrtRaSetQpDepth(RdmaHandle rdmaHandle, unsigned int tempDepth, unsign
 HcclResult HrtRaQpNonBlockConnectAsync(QpHandle handle, const SocketHandle sockHandle)
 {
     auto& dlRa = DlRaFunction::GetInstance();
+    auto qpConnect = dlRa.dlRaQpConnectAsync;
+    if (qpConnect == nullptr) {
+        void* raHandle = dlopen("libra.so", RTLD_NOW | RTLD_GLOBAL);
+        if (raHandle != nullptr) {
+            qpConnect = (int (*)(QpHandle, const SocketHandle))dlsym(raHandle, "RaQpConnectAsync");
+        }
+    }
     CHK_PRT_RET(
-        dlRa.dlRaQpConnectAsync == nullptr,
+        qpConnect == nullptr,
         HCCL_ERROR(
             "[QpConnectAsync][stage=MissingSymbol] api[HrtRaQpNonBlockConnectAsync], symbol[RaQpConnectAsync], "
             "qpHandle[%p], fdHandle[%p].",
             handle, sockHandle),
         HCCL_E_NETWORK);
-    s32 ret = dlRa.dlRaQpConnectAsync(handle, sockHandle);
+    s32 ret = qpConnect(handle, sockHandle);
     if (ret == 0) {
         return HCCL_SUCCESS;
     } else if (ret == ROCE_EAGAIN) {
@@ -374,8 +382,15 @@ HrtRaQpConnectAsync(QpHandle handle, const SocketHandle sockHandle, std::functio
         "[QpConnectAsync][stage=Enter] qpHandle[%p], fdHandle[%p], timeout[%lld]s.", handle, sockHandle,
         static_cast<long long>(timeoutSec.count()));
     auto& dlRa = DlRaFunction::GetInstance();
+    auto qpConnect = dlRa.dlRaQpConnectAsync;
+    if (qpConnect == nullptr) {
+        void* raHandle = dlopen("libra.so", RTLD_NOW | RTLD_GLOBAL);
+        if (raHandle != nullptr) {
+            qpConnect = (int (*)(QpHandle, const SocketHandle))dlsym(raHandle, "RaQpConnectAsync");
+        }
+    }
     CHK_PRT_RET(
-        dlRa.dlRaQpConnectAsync == nullptr,
+        qpConnect == nullptr,
         HCCL_ERROR(
             "[QpConnectAsync][stage=MissingSymbol] symbol[RaQpConnectAsync], qpHandle[%p], fdHandle[%p]. "
             "Check the preceding DlRaFunctionInit/dlsym errors and the installed RA library.",
@@ -397,7 +412,7 @@ HrtRaQpConnectAsync(QpHandle handle, const SocketHandle sockHandle, std::functio
                 handle, sockHandle, static_cast<unsigned long long>(retryCount),
                 static_cast<long long>(elapsedMs));
         }
-        ret = dlRa.dlRaQpConnectAsync(handle, sockHandle);
+        ret = qpConnect(handle, sockHandle);
         const auto returnTime = chrono::steady_clock::now();
         const auto returnElapsedMs = chrono::duration_cast<chrono::milliseconds>(returnTime - startTime).count();
         if (retryCount == 0 || returnTime - lastLogTime >= chrono::seconds(10)) {
@@ -441,14 +456,21 @@ HrtRaQpConnectAsync(QpHandle handle, const SocketHandle sockHandle, std::functio
 s32 hrtGetRaQpStatus(QpHandle handle, int* status)
 {
     auto& dlRa = DlRaFunction::GetInstance();
-    if (dlRa.dlRaGetQpStatus == nullptr) {
+    auto qpStatus = dlRa.dlRaGetQpStatus;
+    if (qpStatus == nullptr) {
+        void* raHandle = dlopen("libra.so", RTLD_NOW | RTLD_GLOBAL);
+        if (raHandle != nullptr) {
+            qpStatus = (int (*)(QpHandle, int*))dlsym(raHandle, "RaGetQpStatus");
+        }
+    }
+    if (qpStatus == nullptr) {
         HCCL_ERROR(
             "[QpConnectAsync][stage=MissingQpStatusSymbol] symbol[RaGetQpStatus], qpHandle[%p]. "
             "Check the preceding DlRaFunctionInit/dlsym errors and the installed RA library.",
             handle);
         return HCCL_E_NETWORK;
     }
-    return dlRa.dlRaGetQpStatus(handle, status);
+    return qpStatus(handle, status);
 }
 
 HcclResult HrtRaMrReg(QpHandle handle, struct MrInfoT* mrInfo)

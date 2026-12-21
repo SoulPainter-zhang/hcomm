@@ -10,6 +10,9 @@
 
 #include "gtest/gtest.h"
 #include <mockcpp/mockcpp.hpp>
+#include <algorithm>
+#include <cstdint>
+#include <cstring>
 #include <stdio.h>
 
 #include "hccl/base.h"
@@ -234,6 +237,50 @@ TEST_F(TransportIbverbs_UT, HybridConstructUsesPayloadAndCompletionMrsWithShared
     }
     EXPECT_TRUE(ibverbs.remoteUserHostMemMsg_.empty());
     EXPECT_EQ(ibverbs.GetQpsPerConnection(), 1U);
+}
+
+TEST_F(TransportIbverbs_UT, HybridConstructKeepsExistingDrainNotify)
+{
+    RoceMemDetails payload{};
+    payload.addr = 0x10000U;
+    payload.size = 0x200000U;
+    payload.key = 123U;
+    RoceMemDetails completion{};
+    completion.addr = 0x40000U;
+    completion.size = hcomm::HYBRID_COMPLETION_SIZE;
+    completion.key = 124U;
+    machinePara.useRegisteredMemsForHybrid = true;
+    machinePara.hybridRegisteredMems = {completion, payload};
+    TransportIbverbs ibverbs(dispatcher, notifyPool, machinePara, timeout);
+    ibverbs.isHybridMode_ = true;
+    auto existingNotify = std::make_shared<LocalIpcNotify>();
+    ibverbs.dataNotify_ = existingNotify;
+    ibverbs.memMsg_[MemType::DATA_NOTIFY_MEM].addr = reinterpret_cast<void*>(0x3000U);
+    ibverbs.memMsg_[MemType::NOTIFY_SRC_MEM].addr = reinterpret_cast<void*>(0x5000U);
+    MOCKER_CPP(&TransportIbverbs::CreateNotifyBuffer).expects(never());
+
+    EXPECT_EQ(ibverbs.ConstructExchangeForSend(), HCCL_SUCCESS);
+    EXPECT_EQ(ibverbs.dataNotify_, existingNotify);
+}
+
+TEST_F(TransportIbverbs_UT, HybridDrainReturnsZeroSignalWithoutNotify)
+{
+    TransportIbverbs ibverbs(dispatcher, notifyPool, machinePara, timeout);
+    ibverbs.dataNotify_.reset();
+    ibverbs.memMsg_[MemType::DATA_NOTIFY_MEM].addr = reinterpret_cast<void*>(0x3000U);
+    ibverbs.memMsg_[MemType::DATA_NOTIFY_MEM].lkey = 123U;
+    void* localAddr = nullptr;
+    uint32_t lkey = 0;
+    HcclSignalInfo dataNotify;
+    std::memset(&dataNotify, 0xFF, sizeof(dataNotify));
+
+    EXPECT_EQ(ibverbs.GetDrainLocalDataNotify(localAddr, lkey, dataNotify), HCCL_SUCCESS);
+    EXPECT_EQ(localAddr, reinterpret_cast<void*>(0x3000U));
+    EXPECT_EQ(lkey, 123U);
+    const auto* bytes = reinterpret_cast<const uint8_t*>(&dataNotify);
+    EXPECT_TRUE(std::all_of(bytes, bytes + sizeof(dataNotify), [](uint8_t value) {
+        return value == 0U;
+    }));
 }
 
 TEST_F(TransportIbverbs_UT, HybridRejectsMissingOrExtraPayloadMrs)
